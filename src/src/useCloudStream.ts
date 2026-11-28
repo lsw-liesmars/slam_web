@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import type { HeightLimits, RenderCloud } from './cloudRenderData'
-import type { CloudSource, CloudWorkerEvent, CloudWorkerRequest, Connection } from './cloudWorker'
+import type { RenderCloud } from './cloudRenderData'
+import type { CloudWorkerEvent, CloudWorkerRequest, Connection, MapSource } from './cloudWorker'
 import type { PointLimit } from './pointCloud'
 import type { Trajectory } from './trajectory'
 
 type Stream = {
+  url: string
   connection: Connection
-  cloud: RenderCloud | null
-  trajectory: Trajectory | null
-  error: string
+  clouds: Record<string, { cloud: RenderCloud; startedAt: number }>
+  paths: Record<string, { trajectory: Trajectory; startedAt: number }>
+  errors: Record<string, string>
 }
 
-const initialStream: Stream = { connection: 'connecting', cloud: null, trajectory: null, error: '' }
+function initialStream(url = ''): Stream {
+  return { url, connection: 'connecting', clouds: {}, paths: {}, errors: {} }
+}
 
 function savePcd(blob: Blob, topic: string) {
   const url = URL.createObjectURL(blob)
@@ -22,41 +25,46 @@ function savePcd(blob: Blob, topic: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function useCloudStream(
-  url: string, source: CloudSource | null, enabled: boolean, limit: PointLimit, heights: HeightLimits,
-) {
-  const selectionKey = JSON.stringify([url, source?.topic, source?.pathTopic, enabled])
-  const startingConnection = source && enabled ? 'connecting' : 'disconnected'
-  const [stream, setStream] = useState<Stream & { selectionKey?: string }>(initialStream)
+export function useCloudStream(url: string, sources: MapSource[], enabled: boolean, limit: PointLimit) {
+  const [stream, setStream] = useState(initialStream)
   const currentWorker = useRef<Worker | null>(null)
-  const active = useRef({ id: 0, topic: '' })
-  const settings = useRef({ limit, heights })
+  const currentUrl = useRef(url)
 
   useEffect(() => {
     const worker = new Worker(new URL('./cloudWorker.ts', import.meta.url), { type: 'module' })
     currentWorker.current = worker
     worker.onmessage = ({ data }: MessageEvent<CloudWorkerEvent>) => {
-      if (data.id !== active.current.id) return
-      switch (data.type) {
-        case 'connection':
-          setStream((current) => ({ ...current, connection: data.connection, error: '' }))
-          break
-        case 'cloud':
-          setStream((current) => ({ ...current, cloud: data.cloud, error: '' }))
-          break
-        case 'trajectory':
-          setStream((current) => ({ ...current, trajectory: data.trajectory }))
-          break
-        case 'export':
-          savePcd(data.blob, active.current.topic)
-          break
-        case 'error':
-          setStream((current) => ({ ...current, error: data.error }))
-          break
+      if (data.url !== currentUrl.current) return
+      if (data.type === 'export') {
+        savePcd(data.blob, data.topic)
+        return
       }
+      setStream((previous) => {
+        const current = previous.url === data.url ? previous : initialStream(data.url)
+        switch (data.type) {
+          case 'connection':
+            return { ...current, connection: data.connection, errors: {} }
+          case 'clouds': {
+            const clouds = { ...current.clouds }
+            const errors = { ...current.errors }
+            for (const update of data.updates) {
+              clouds[update.topic] = update
+              delete errors[update.topic]
+            }
+            return { ...current, clouds, errors }
+          }
+          case 'trajectory': {
+            const errors = { ...current.errors }
+            delete errors[data.topic]
+            return { ...current, paths: { ...current.paths, [data.topic]: data }, errors }
+          }
+          case 'error':
+            return { ...current, errors: { ...current.errors, [data.topic]: data.error } }
+        }
+      })
     }
     worker.onerror = () => {
-      setStream((current) => ({ ...current, connection: 'disconnected', error: '点云后台线程运行失败' }))
+      setStream((current) => ({ ...current, connection: 'disconnected', errors: { '': '地图后台线程运行失败' } }))
     }
     return () => {
       worker.terminate()
@@ -65,24 +73,16 @@ export function useCloudStream(
   }, [])
 
   useEffect(() => {
-    settings.current = { limit, heights }
+    currentUrl.current = url
     currentWorker.current?.postMessage({
-      type: 'settings', id: active.current.id, settings: settings.current,
+      type: 'configure', url, sources, enabled, limit,
     } satisfies CloudWorkerRequest)
-  }, [limit, heights])
+  }, [url, sources, enabled, limit])
 
-  useEffect(() => {
-    active.current = { id: active.current.id + 1, topic: source?.topic ?? '' }
-    setStream({ ...initialStream, connection: startingConnection, selectionKey })
-    currentWorker.current?.postMessage(source ? {
-      type: 'select', id: active.current.id, url, source, enabled, settings: settings.current,
-    } satisfies CloudWorkerRequest : { type: 'clear' } satisfies CloudWorkerRequest)
-  }, [url, source, enabled, selectionKey, startingConnection])
-
-  function exportCloud() {
-    currentWorker.current?.postMessage({ type: 'export', id: active.current.id } satisfies CloudWorkerRequest)
+  function exportCloud(topic: string) {
+    currentWorker.current?.postMessage({ type: 'export', topic, url } satisfies CloudWorkerRequest)
   }
 
-  const selectedStream = stream.selectionKey === selectionKey ? stream : { ...initialStream, connection: startingConnection }
-  return { ...selectedStream, exportCloud }
+  const selected = stream.url === url ? stream : initialStream(url)
+  return { ...selected, connection: enabled ? selected.connection : 'disconnected', exportCloud }
 }

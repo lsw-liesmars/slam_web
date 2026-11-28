@@ -2,171 +2,214 @@
 
 import { CloudBuffer } from './cloudBuffer'
 import { prepareCloud, type HeightLimits, type RenderCloud } from './cloudRenderData'
-import { decodePointCloud, type PointLimit } from './pointCloud'
+import { decodePointCloud, defaultPointLimit, type PointLimit } from './pointCloud'
 import { decodeTrajectory, type Trajectory } from './trajectory'
 
 export type Connection = 'connecting' | 'connected' | 'retrying' | 'disconnected'
-export type CloudSource = { topic?: string; pathTopic?: string; mode: 'scans' | 'snapshot' }
-type ViewSettings = { limit: PointLimit; heights: HeightLimits }
-type Selection = { id: number; url: string; source: CloudSource; enabled: boolean }
+export type MapSource = { topic: string; kind: 'cloud'; heights: HeightLimits } | { topic: string; kind: 'path' }
+type Settings = { url: string; enabled: boolean; sources: MapSource[]; limit: PointLimit }
 export type CloudWorkerRequest =
-  | ({ type: 'select'; settings: ViewSettings } & Selection)
-  | { type: 'clear' }
-  | { type: 'settings'; id: number; settings: ViewSettings }
-  | { type: 'export'; id: number }
+  | ({ type: 'configure' } & Settings)
+  | { type: 'export'; topic: string; url: string }
+type CloudUpdate = { topic: string; cloud: RenderCloud; startedAt: number }
 type Event =
   | { type: 'connection'; connection: Connection }
-  | { type: 'cloud'; cloud: RenderCloud }
-  | { type: 'trajectory'; trajectory: Trajectory }
-  | { type: 'export'; blob: Blob }
-  | { type: 'error'; error: string }
-export type CloudWorkerEvent = Event & { id: number }
+  | { type: 'clouds'; updates: CloudUpdate[] }
+  | { type: 'trajectory'; topic: string; trajectory: Trajectory; startedAt: number }
+  | { type: 'export'; topic: string; blob: Blob }
+  | { type: 'error'; topic: string; error: string }
+export type CloudWorkerEvent = Event & { url: string }
+
+type CloudDataset = { buffer: CloudBuffer; revision: number; startedAt: number }
+type PathDataset = { trajectory: Trajectory; startedAt: number }
+type Sample = { revision: number; budget: number; heights: HeightLimits }
 
 const worker = self as unknown as DedicatedWorkerGlobalScope
-type Dataset = { cloud: CloudBuffer; trajectory: Trajectory | null }
-const datasets = new Map<string, Dataset>()
+const clouds = new Map<string, CloudDataset>()
+const paths = new Map<string, PathDataset>()
+const samples = new Map<string, Sample>()
 const renderInterval = 150
-let stop = () => {}
-let update = (_settings: ViewSettings) => {}
-let exportPcd = () => {}
-let activeId = 0
+let settings: Settings = { url: '', enabled: false, sources: [], limit: defaultPointLimit }
+let active = new Map<string, MapSource>()
+let socket: WebSocket | null = null
+let openTimer: ReturnType<typeof setTimeout> | undefined
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let renderTimer: ReturnType<typeof setTimeout> | undefined
+let lastRender = -Infinity
 
-function select(selection: Selection, settings: ViewSettings) {
-  stop()
-  const { id, url, source, enabled } = selection
-  activeId = id
-  const key = JSON.stringify([url, source.topic, source.pathTopic])
-  let dataset = datasets.get(key)
-  if (!dataset) {
-    dataset = { cloud: new CloudBuffer(), trajectory: null }
-    datasets.set(key, dataset)
-  }
-  const data = dataset
+function key(topic: string, url = settings.url) {
+  return JSON.stringify([url, topic])
+}
 
-  let socket: WebSocket | null = null
-  let openTimer: ReturnType<typeof setTimeout> | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let renderTimer: ReturnType<typeof setTimeout> | undefined
-  let lastRender = -Infinity
+function send(event: Event, transfer: Transferable[] = []) {
+  worker.postMessage({ ...event, url: settings.url } satisfies CloudWorkerEvent, transfer)
+}
 
-  function send(event: Event, transfer: Transferable[] = []) {
-    worker.postMessage({ ...event, id } satisfies CloudWorkerEvent, transfer)
-  }
+function render() {
+  clearTimeout(renderTimer)
+  renderTimer = undefined
+  lastRender = performance.now()
+  const layers = settings.sources.flatMap((source) => {
+    const data = source.kind === 'cloud' ? clouds.get(key(source.topic)) : undefined
+    return source.kind === 'cloud' && data ? [{ source, data }] : []
+  }).sort((a, b) => a.data.buffer.storedPoints - b.data.buffer.storedPoints)
+  const updates: CloudUpdate[] = []
+  const transfer: Transferable[] = []
+  let remaining: number = settings.limit
 
-  function render() {
-    clearTimeout(renderTimer)
-    renderTimer = undefined
-    lastRender = performance.now()
-    const cloud = data.cloud.display(settings.limit)
+  // Give smaller clouds their full share first, then split the remaining budget.
+  layers.forEach(({ source, data }, i) => {
+    const { topic, heights } = source
+    const budget = Math.min(data.buffer.storedPoints, Math.floor(remaining / (layers.length - i)))
+    remaining -= budget
+    const sample = samples.get(topic)
+    if (sample?.revision === data.revision && sample.budget === budget
+      && sample.heights[0] === heights[0] && sample.heights[1] === heights[1]) return
+    const cloud = data.buffer.display(budget)
     if (!cloud) return
-    const prepared = prepareCloud(cloud, settings.heights)
-    send({ type: 'cloud', cloud: prepared }, [prepared.positions.buffer, prepared.colors.buffer])
-  }
+    const prepared = prepareCloud(cloud, heights)
+    samples.set(topic, { revision: data.revision, budget, heights })
+    updates.push({ topic, cloud: prepared, startedAt: data.startedAt })
+    transfer.push(prepared.positions.buffer, prepared.colors.buffer)
+  })
 
-  function sendTrajectory(trajectory: Trajectory) {
-    const positions = trajectory.positions.slice()
-    send({ type: 'trajectory', trajectory: { ...trajectory, positions } }, [positions.buffer])
-  }
+  if (updates.length) send({ type: 'clouds', updates }, transfer)
+}
 
-  function connect() {
-    try {
-      const connection = new WebSocket(url)
-      socket = connection
-      openTimer = setTimeout(() => connection.close(), 5000)
+function sendTrajectory(topic: string, data: PathDataset) {
+  const positions = data.trajectory.positions.slice()
+  send({ type: 'trajectory', topic, trajectory: { ...data.trajectory, positions }, startedAt: data.startedAt }, [positions.buffer])
+}
 
-      connection.onopen = () => {
-        if (socket !== connection) return
-        clearTimeout(openTimer)
-        send({ type: 'connection', connection: 'connected' })
-        for (const [topic, type, throttle] of [
-          [source.topic, 'sensor_msgs/PointCloud2', source.mode === 'scans' ? 0 : 150],
-          [source.pathTopic, 'nav_msgs/Path', 150],
-        ] as const) {
-          if (!topic) continue
-          connection.send(JSON.stringify({
-            op: 'subscribe',
-            id: 'mrdr:' + topic,
-            topic,
-            type,
-            compression: 'none',
-            throttle_rate: throttle,
-            queue_length: 1,
-          }))
-        }
-      }
+function subscribe(connection: WebSocket, source: MapSource) {
+  connection.send(JSON.stringify({
+    op: 'subscribe',
+    id: 'mrdr:' + source.topic,
+    topic: source.topic,
+    type: source.kind === 'cloud' ? 'sensor_msgs/PointCloud2' : 'nav_msgs/Path',
+    compression: 'none',
+    throttle_rate: source.topic === '/cloud_registered' && source.kind === 'cloud' ? 0 : 150,
+    queue_length: 1,
+  }))
+}
 
-      connection.onmessage = ({ data: payload }) => {
-        if (socket !== connection || typeof payload !== 'string') return
-        try {
-          const envelope = JSON.parse(payload)
-          if (envelope.op === 'status' && envelope.level === 'error') {
-            send({ type: 'error', error: String(envelope.msg) })
-          }
-          if (envelope.op !== 'publish') return
+function stopConnection() {
+  clearTimeout(openTimer)
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+  const connection = socket
+  socket = null
+  connection?.close()
+}
 
-          if (envelope.topic === source.topic) {
-            data.cloud.add(decodePointCloud(envelope.msg), source.mode === 'snapshot')
-            const delay = renderInterval - (performance.now() - lastRender)
-            if (delay <= 0) render()
-            else if (renderTimer === undefined) renderTimer = setTimeout(render, delay)
-          } else if (envelope.topic === source.pathTopic) {
-            data.trajectory = decodeTrajectory(envelope.msg)
-            sendTrajectory(data.trajectory)
-          }
-        } catch (error) {
-          send({ type: 'error', error: error instanceof Error ? error.message : '收到无法解析的消息' })
-        }
-      }
-
-      connection.onclose = () => {
-        if (socket !== connection) return
-        socket = null
-        clearTimeout(openTimer)
-        send({ type: 'connection', connection: 'retrying' })
-        retryTimer = setTimeout(connect, 2000)
-      }
-    } catch {
-      send({ type: 'connection', connection: 'disconnected' })
-      send({ type: 'error', error: 'WebSocket 地址无效' })
+function connect() {
+  send({ type: 'connection', connection: 'connecting' })
+  try {
+    const connection = new WebSocket(settings.url)
+    socket = connection
+    openTimer = setTimeout(() => connection.close(), 5000)
+    connection.onopen = () => {
+      if (socket !== connection) return
+      clearTimeout(openTimer)
+      send({ type: 'connection', connection: 'connected' })
+      active.forEach((source) => subscribe(connection, source))
     }
-  }
 
-  stop = () => {
-    clearTimeout(openTimer)
-    clearTimeout(retryTimer)
-    clearTimeout(renderTimer)
-    const connection = socket
-    socket = null
-    connection?.close()
-  }
-  update = (next) => {
-    if (settings.limit === next.limit && settings.heights[0] === next.heights[0]
-      && settings.heights[1] === next.heights[1]) return
-    settings = next
-    render()
-  }
-  exportPcd = () => {
-    try {
-      const blob = data.cloud.exportPcd()
-      if (blob) send({ type: 'export', blob })
-    } catch (error) {
-      send({ type: 'error', error: error instanceof Error ? error.message : '保存点云失败' })
+    connection.onmessage = ({ data: payload }) => {
+      if (socket !== connection || typeof payload !== 'string') return
+      let topic = ''
+      try {
+        const envelope = JSON.parse(payload)
+        if (envelope.op === 'status' && envelope.level === 'error') {
+          const name = typeof envelope.id === 'string' ? envelope.id.replace(/^mrdr:/, '') : ''
+          send({ type: 'error', topic: active.has(name) ? name : '', error: String(envelope.msg) })
+          return
+        }
+        if (envelope.op !== 'publish') return
+        topic = envelope.topic
+        const source = active.get(topic)
+        if (!source) return
+
+        if (source.kind === 'cloud') {
+          const cloud = decodePointCloud(envelope.msg)
+          const id = key(topic)
+          const data = clouds.get(id) ?? { buffer: new CloudBuffer(), revision: 0, startedAt: Date.now() }
+          data.buffer.add(cloud, topic !== '/cloud_registered')
+          data.revision++
+          clouds.set(id, data)
+          const delay = renderInterval - (performance.now() - lastRender)
+          if (delay <= 0) render()
+          else if (renderTimer === undefined) renderTimer = setTimeout(render, delay)
+        } else {
+          const id = key(topic)
+          const data = { trajectory: decodeTrajectory(envelope.msg), startedAt: paths.get(id)?.startedAt ?? Date.now() }
+          paths.set(id, data)
+          sendTrajectory(topic, data)
+        }
+      } catch (error) {
+        send({ type: 'error', topic, error: error instanceof Error ? error.message : '收到无法解析的消息' })
+      }
     }
-  }
 
-  send({ type: 'connection', connection: enabled ? 'connecting' : 'disconnected' })
+    connection.onclose = () => {
+      if (socket !== connection) return
+      socket = null
+      clearTimeout(openTimer)
+      send({ type: 'connection', connection: 'retrying' })
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        connect()
+      }, 2000)
+    }
+  } catch {
+    send({ type: 'connection', connection: 'disconnected' })
+    send({ type: 'error', topic: '', error: 'WebSocket 地址无效' })
+  }
+}
+
+function configure(next: Settings) {
+  if (settings.url === next.url && settings.enabled === next.enabled && settings.limit === next.limit
+    && settings.sources.length === next.sources.length && settings.sources.every((source, i) => {
+      const other = next.sources[i]
+      return source.topic === other.topic && (source.kind === 'path' ? other.kind === 'path'
+        : other.kind === 'cloud' && source.heights[0] === other.heights[0] && source.heights[1] === other.heights[1])
+    })) return
+
+  const urlChanged = settings.url !== next.url
+  const previous = active
+  if (urlChanged || !next.enabled || !next.sources.length) stopConnection()
+  if (urlChanged) samples.clear()
+  settings = next
+  active = new Map(next.sources.map((source) => [source.topic, source]))
+
+  previous.forEach((source, topic) => {
+    if (active.get(topic)?.kind === source.kind) return
+    samples.delete(topic)
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ op: 'unsubscribe', id: 'mrdr:' + topic, topic }))
+    }
+  })
+  active.forEach((source, topic) => {
+    if (!urlChanged && previous.get(topic)?.kind === source.kind) return
+    if (socket?.readyState === WebSocket.OPEN) subscribe(socket, source)
+    const data = source.kind === 'path' ? paths.get(key(topic)) : undefined
+    if (data) sendTrajectory(topic, data)
+  })
   render()
-  if (data.trajectory) sendTrajectory(data.trajectory)
-  if (enabled) connect()
+
+  if (!next.enabled || !active.size) send({ type: 'connection', connection: 'disconnected' })
+  else if (!socket && retryTimer === undefined) connect()
 }
 
 worker.onmessage = ({ data }: MessageEvent<CloudWorkerRequest>) => {
-  if (data.type === 'select') select(data, data.settings)
-  else if (data.type === 'clear') {
-    stop()
-    activeId = 0
-  } else if (data.id === activeId) {
-    if (data.type === 'settings') update(data.settings)
-    else exportPcd()
+  if (data.type === 'configure') {
+    configure(data)
+  } else if (data.url === settings.url && active.get(data.topic)?.kind === 'cloud') {
+    try {
+      const blob = clouds.get(key(data.topic))?.buffer.exportPcd()
+      if (blob) send({ type: 'export', topic: data.topic, blob })
+    } catch (error) {
+      send({ type: 'error', topic: data.topic, error: error instanceof Error ? error.message : '保存点云失败' })
+    }
   }
 }

@@ -5,28 +5,39 @@ import { Line2 } from 'three/addons/lines/Line2.js'
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import type { RenderCloud } from './cloudRenderData'
-import { defaultTrajectoryStyle, type Trajectory, type TrajectoryStyle } from './trajectory'
+import type { Trajectory, TrajectoryStyle } from './trajectory'
 
-type ViewportProps = {
-  cloud: RenderCloud | null
-  trajectory: Trajectory | null
-  trajectoryStyle: TrajectoryStyle
-  solidColor: string | null
-  bev: boolean
+export type CloudLayer = {
+  topic: string
+  cloud: RenderCloud
   pointSize: number
-  gridVisible: boolean
-  fitRequest: number
-  waitingText: string
+  solidColor: string | null
+  visiblePoints: number
 }
 
+export type PathLayer = {
+  topic: string
+  trajectory: Trajectory
+  style: TrajectoryStyle
+}
+
+type ViewportProps = {
+  clouds: CloudLayer[]
+  paths: PathLayer[]
+  bev: boolean
+  gridVisible: boolean
+  waitingText: string
+  children?: React.ReactNode
+}
+
+type Points = THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
+type CloudObject = { points: Points; data: RenderCloud }
+type PathObject = { line: Line2; endpoint: Points; data: Trajectory }
+
 type Scene = {
-  points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
-  path: Line2
-  pathEnd: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
-  grid: THREE.GridHelper
-  fit: () => void
+  updateLayers: (clouds: CloudLayer[], paths: PathLayer[]) => void
   setBev: (enabled: boolean) => void
-  render: () => void
+  showGrid: (visible: boolean) => void
 }
 
 type ViewState = {
@@ -40,14 +51,11 @@ const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 
 export function CloudViewport({
-  cloud, trajectory, trajectoryStyle, solidColor, bev,
-  pointSize, gridVisible, fitRequest, waitingText,
+  clouds, paths, bev, gridVisible, waitingText, children,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
-  const hasFitted = useRef(false)
   const [error, setError] = useState('')
-  const hasFittedPath = useRef(false)
 
   useEffect(() => {
     const element = container.current
@@ -82,28 +90,13 @@ export function CloudViewport({
     const views = new Map<THREE.Camera, ViewState>()
     let rotationDrag: { pointerId: number; x: number } | null = null
     const markMoved = () => { moved = true }
-    const points = new THREE.Points(
-      new THREE.BufferGeometry(),
-      new THREE.PointsMaterial({ sizeAttenuation: false, vertexColors: true }),
-    )
+    const cloudObjects = new Map<string, CloudObject>()
+    const pathObjects = new Map<string, PathObject>()
+    const bounds = new THREE.Box3()
     const grid = new THREE.GridHelper(100, 20, '#354a64', '#202c41')
     grid.rotation.x = Math.PI / 2
     grid.position.z = -0.02
-    const path = new Line2(
-      new LineGeometry(),
-      new LineMaterial({ color: defaultTrajectoryStyle.color, linewidth: defaultTrajectoryStyle.width, depthTest: false, depthWrite: false }),
-    )
-    const pathEnd = new THREE.Points(
-      new THREE.BufferGeometry(),
-      new THREE.PointsMaterial({
-        color: defaultTrajectoryStyle.color, size: 6, sizeAttenuation: false, depthTest: false, depthWrite: false,
-      }),
-    )
-    path.visible = false
-    pathEnd.visible = false
-    path.renderOrder = 1
-    pathEnd.renderOrder = 2
-    world.add(points, grid, path, pathEnd)
+    world.add(grid)
 
     let frame: number | null = null
     const render = () => {
@@ -157,12 +150,11 @@ export function CloudViewport({
 
     const fit = () => {
       moved = false
-      const pathGeometry = path.visible ? path.geometry : pathEnd.visible ? pathEnd.geometry : null
       if (camera === overhead) {
-        const bounds = points.geometry.boundingBox?.clone() ?? new THREE.Box3()
-        if (pathGeometry?.boundingBox) bounds.union(pathGeometry.boundingBox)
-        if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-25, -25, 0), new THREE.Vector3(25, 25, 0))
-        const size = bounds.getSize(new THREE.Vector3())
+        const area = bounds.isEmpty()
+          ? new THREE.Box3(new THREE.Vector3(-25, -25, 0), new THREE.Vector3(25, 25, 0))
+          : bounds
+        const size = area.getSize(new THREE.Vector3())
         const x = Math.abs(overhead.up.x)
         const y = Math.abs(overhead.up.y)
         const screenWidth = y * size.x + x * size.y
@@ -172,21 +164,18 @@ export function CloudViewport({
         setOverheadWidth()
         overhead.zoom = 1
         const altitude = Math.max(size.x, size.y, size.z, 1) * 1.5
-        bounds.getCenter(controls.target)
+        area.getCenter(controls.target)
         overhead.position.copy(controls.target)
         overhead.position.z += altitude
         overhead.near = Math.max(altitude / 10_000, 0.001)
         overhead.far = altitude * 3
       } else {
-        let bounds = points.geometry.boundingSphere?.clone()
-        if (pathGeometry?.boundingSphere) {
-          bounds = bounds ? bounds.union(pathGeometry.boundingSphere) : pathGeometry.boundingSphere
-        }
-        const radius = Math.max(bounds?.radius ?? 25, 0.5)
+        const sphere = bounds.isEmpty() ? null : bounds.getBoundingSphere(new THREE.Sphere())
+        const radius = Math.max(sphere?.radius ?? 25, 0.5)
         const verticalAngle = THREE.MathUtils.degToRad(perspective.fov * 0.5)
         const halfAngle = Math.min(verticalAngle, Math.atan(Math.tan(verticalAngle) * aspect))
         const distance = radius * 1.12 / Math.sin(halfAngle)
-        controls.target.copy(bounds?.center ?? new THREE.Vector3())
+        controls.target.copy(sphere?.center ?? new THREE.Vector3())
         perspective.position.copy(controls.target).addScaledVector(viewDirection, distance)
         perspective.near = Math.max(distance / 10_000, 0.001)
         perspective.far = Math.max(distance * 50, 500)
@@ -221,7 +210,7 @@ export function CloudViewport({
       controls.addEventListener('change', render)
       controls.addEventListener('start', markMoved)
       const saved = views.get(camera)
-      if (!saved) {
+      if (!saved?.moved) {
         fit()
         return
       }
@@ -242,11 +231,133 @@ export function CloudViewport({
       perspective.updateProjectionMatrix()
       setOverheadWidth()
       overhead.updateProjectionMatrix()
-      if (!moved && (points.geometry.boundingSphere || pathEnd.visible)) fit()
+      if (!moved && !bounds.isEmpty()) fit()
       else render()
     }
 
-    scene.current = { points, path, pathEnd, grid, fit, setBev, render }
+    const removeCloud = ({ points }: CloudObject) => {
+      world.remove(points)
+      points.geometry.dispose()
+      points.material.dispose()
+    }
+
+    const removePath = ({ line, endpoint }: PathObject) => {
+      world.remove(line, endpoint)
+      line.geometry.dispose()
+      line.material.dispose()
+      endpoint.geometry.dispose()
+      endpoint.material.dispose()
+    }
+
+    const updateLayers = (cloudLayers: CloudLayer[], pathLayers: PathLayer[]) => {
+      const nextClouds = new Set(cloudLayers.map(({ topic }) => topic))
+      const nextPaths = new Set(pathLayers.map(({ topic }) => topic))
+      let topicsChanged = false
+      for (const [topic, object] of cloudObjects) {
+        if (nextClouds.has(topic)) continue
+        removeCloud(object)
+        cloudObjects.delete(topic)
+        topicsChanged = true
+      }
+      for (const [topic, object] of pathObjects) {
+        if (nextPaths.has(topic)) continue
+        removePath(object)
+        pathObjects.delete(topic)
+        topicsChanged = true
+      }
+
+      bounds.makeEmpty()
+      for (const { topic, cloud, pointSize, solidColor, visiblePoints } of cloudLayers) {
+        let object = cloudObjects.get(topic)
+        if (!object) {
+          const points = new THREE.Points(new THREE.BufferGeometry(),
+            new THREE.PointsMaterial({ sizeAttenuation: false, vertexColors: true }))
+          object = { points, data: cloud }
+          cloudObjects.set(topic, object)
+          world.add(points)
+          topicsChanged = true
+        }
+
+        const { points } = object
+        if (object.data !== cloud || !points.geometry.getAttribute('position')) {
+          const geometry = new THREE.BufferGeometry()
+          geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3))
+          geometry.setAttribute('color', new THREE.BufferAttribute(cloud.colors, 3))
+          if (cloud.bounds) {
+            const center = new THREE.Vector3(...cloud.bounds.center)
+            const halfSize = new THREE.Vector3(...cloud.bounds.halfSize)
+            geometry.boundingSphere = new THREE.Sphere(center, cloud.bounds.radius)
+            geometry.boundingBox = new THREE.Box3(center.clone().sub(halfSize), center.clone().add(halfSize))
+          }
+          points.geometry.dispose()
+          points.geometry = geometry
+          object.data = cloud
+        }
+        points.geometry.setDrawRange(0, visiblePoints)
+        points.visible = visiblePoints > 0
+        const material = points.material
+        material.size = pointSize
+        if (material.vertexColors !== (solidColor === null)) {
+          material.vertexColors = solidColor === null
+          material.needsUpdate = true
+        }
+        material.color.set(solidColor ?? '#ffffff')
+        if (points.visible && points.geometry.boundingBox) bounds.union(points.geometry.boundingBox)
+      }
+
+      for (const { topic, trajectory, style } of pathLayers) {
+        let object = pathObjects.get(topic)
+        if (!object) {
+          const line = new Line2(new LineGeometry(), new LineMaterial({ depthTest: false, depthWrite: false }))
+          const endpoint = new THREE.Points(new THREE.BufferGeometry(),
+            new THREE.PointsMaterial({ sizeAttenuation: false, depthTest: false, depthWrite: false }))
+          line.renderOrder = 1
+          endpoint.renderOrder = 2
+          object = { line, endpoint, data: trajectory }
+          pathObjects.set(topic, object)
+          world.add(line, endpoint)
+          topicsChanged = true
+        }
+
+        const { line, endpoint } = object
+        if (object.data !== trajectory || !endpoint.geometry.getAttribute('position')) {
+          const positions = trajectory.positions
+          const geometry = new LineGeometry()
+          const endpointGeometry = new THREE.BufferGeometry()
+          if (positions.length >= 6) geometry.setPositions(positions)
+          endpointGeometry.setAttribute('position', new THREE.BufferAttribute(positions.slice(-3), 3))
+          endpointGeometry.computeBoundingBox()
+          endpointGeometry.computeBoundingSphere()
+          line.geometry.dispose()
+          endpoint.geometry.dispose()
+          line.geometry = geometry
+          endpoint.geometry = endpointGeometry
+          line.visible = positions.length >= 6
+          object.data = trajectory
+        }
+        line.material.color.set(style.color)
+        line.material.linewidth = style.width
+        endpoint.material.color.set(style.color)
+        endpoint.material.size = Math.max(3, style.width * 2.4)
+        const pathBounds = line.visible ? line.geometry.boundingBox : endpoint.geometry.boundingBox
+        if (pathBounds) bounds.union(pathBounds)
+      }
+
+      if (!bounds.isEmpty()) {
+        const { center, radius } = bounds.getBoundingSphere(new THREE.Sphere())
+        const scale = Math.max(1, Math.ceil(radius / 50))
+        const spacing = 5 * scale
+        grid.scale.setScalar(scale)
+        grid.position.x = Math.round(center.x / spacing) * spacing
+        grid.position.y = Math.round(center.y / spacing) * spacing
+      } else {
+        moved = false
+      }
+      if (topicsChanged && !moved && !bounds.isEmpty()) fit()
+      else render()
+    }
+
+    scene.current = { updateLayers, setBev, showGrid: (visible) => { grid.visible = visible; render() } }
     controls.addEventListener('change', render)
     controls.addEventListener('start', markMoved)
     controls.update()
@@ -266,12 +377,8 @@ export function CloudViewport({
       canvas.removeEventListener('pointermove', rotateOverhead)
       canvas.removeEventListener('lostpointercapture', endRotation)
       controls.dispose()
-      points.geometry.dispose()
-      points.material.dispose()
-      path.geometry.dispose()
-      path.material.dispose()
-      pathEnd.geometry.dispose()
-      pathEnd.material.dispose()
+      cloudObjects.forEach(removeCloud)
+      pathObjects.forEach(removePath)
       grid.dispose()
       renderer.dispose()
       renderer.forceContextLoss()
@@ -280,102 +387,22 @@ export function CloudViewport({
   }, [])
 
   useEffect(() => {
-    const viewport = scene.current
-    if (!viewport) return
-    const geometry = new THREE.BufferGeometry()
-    if (cloud?.bounds) {
-      geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3))
-      geometry.setAttribute('color', new THREE.BufferAttribute(cloud.colors, 3))
-      const center = new THREE.Vector3(...cloud.bounds.center)
-      const halfSize = new THREE.Vector3(...cloud.bounds.halfSize)
-      geometry.boundingSphere = new THREE.Sphere(center, cloud.bounds.radius)
-      geometry.boundingBox = new THREE.Box3(center.clone().sub(halfSize), center.clone().add(halfSize))
-    }
-    viewport.points.geometry.dispose()
-    viewport.points.geometry = geometry
-
-    const bounds = geometry.boundingSphere
-    if (bounds) {
-      const scale = Math.max(1, Math.ceil(bounds.radius / 50))
-      const spacing = 5 * scale
-      viewport.grid.scale.setScalar(scale)
-      viewport.grid.position.x = Math.round(bounds.center.x / spacing) * spacing
-      viewport.grid.position.y = Math.round(bounds.center.y / spacing) * spacing
-    } else if (!cloud) {
-      hasFitted.current = false
-    }
-    viewport.render()
-  }, [cloud])
+    scene.current?.updateLayers(clouds, paths)
+  }, [clouds, paths])
 
   useEffect(() => {
-    const viewport = scene.current
-    if (!viewport) return
-    const positions = trajectory?.positions
-    const geometry = new LineGeometry()
-    const endpoint = new THREE.BufferGeometry()
-    if (positions?.length) {
-      if (positions.length >= 6) geometry.setPositions(positions)
-      endpoint.setAttribute('position', new THREE.BufferAttribute(positions.slice(-3), 3))
-      endpoint.computeBoundingSphere()
-      endpoint.computeBoundingBox()
-    }
-    viewport.path.geometry.dispose()
-    viewport.path.geometry = geometry
-    viewport.path.visible = !!positions && positions.length >= 6
-    viewport.pathEnd.geometry.dispose()
-    viewport.pathEnd.geometry = endpoint
-    viewport.pathEnd.visible = !!positions?.length
-    if (!positions?.length) hasFittedPath.current = false
-    viewport.render()
-  }, [trajectory])
-
-  useEffect(() => {
-    if (cloud?.bounds && !hasFitted.current) {
-      scene.current?.fit()
-      hasFitted.current = true
-    } else if (!cloud?.bounds && trajectory?.positions.length && !hasFittedPath.current) {
-      scene.current?.fit()
-      hasFittedPath.current = true
-    }
-  }, [cloud, trajectory])
-
-  useEffect(() => {
-    const viewport = scene.current
-    if (!viewport) return
-    const material = viewport.points.material
-    material.size = pointSize
-    const vertexColors = solidColor === null
-    if (material.vertexColors !== vertexColors) {
-      material.vertexColors = vertexColors
-      material.needsUpdate = true
-    }
-    material.color.set(solidColor ?? '#ffffff')
-    viewport.grid.visible = gridVisible
-    viewport.render()
-  }, [pointSize, gridVisible, solidColor])
-
-  useEffect(() => {
-    const viewport = scene.current
-    if (!viewport) return
-    viewport.path.material.color.set(trajectoryStyle.color)
-    viewport.path.material.linewidth = trajectoryStyle.width
-    viewport.pathEnd.material.color.set(trajectoryStyle.color)
-    viewport.pathEnd.material.size = Math.max(3, trajectoryStyle.width * 2.4)
-    viewport.render()
-  }, [trajectoryStyle])
+    scene.current?.showGrid(gridVisible)
+  }, [gridVisible])
 
   useEffect(() => {
     scene.current?.setBev(bev)
   }, [bev])
 
-  useEffect(() => {
-    if (fitRequest) scene.current?.fit()
-  }, [fitRequest])
-
-  const placeholder = error || (!cloud?.positions.length && !trajectory?.positions.length && waitingText)
+  const placeholder = error || (!clouds.some(({ visiblePoints }) => visiblePoints > 0) && !paths.length && waitingText)
   return (
     <div className="viewport">
       <div className="canvas-host" ref={container} />
+      {children}
       {placeholder && (
         <div className="viewport-message">
           <span className="target" aria-hidden="true" />

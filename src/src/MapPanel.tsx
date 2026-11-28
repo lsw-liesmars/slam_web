@@ -1,32 +1,44 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { CloudColorPicker, initialCloudColor } from './CloudColorPicker'
-import { CloudViewport } from './CloudViewport'
+import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudColorPicker'
+import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
+import type { MapSource } from './cloudWorker'
 import { defaultPointLimit, pointLimits, type PointLimit } from './pointCloud'
-import { cloudSource, topicPattern } from './rosTopics'
-import { defaultTrajectoryStyle } from './trajectory'
+import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
+import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
 import { useCloudStream } from './useCloudStream'
 
 export type MapSize = { width?: number; height?: number }
+export type TopicRow = {
+  id: number
+  topic: string
+  pointSize: number
+  color: CloudColor
+  pathStyle: TrajectoryStyle
+  pathVisible: boolean
+}
+
+export function makeTopicRow(id: number, topic = ''): TopicRow {
+  return { id, topic, pointSize: 1, color: initialCloudColor(), pathStyle: defaultTrajectoryStyle, pathVisible: true }
+}
 
 type MapPanelProps = {
-  topic: string
-  isPath: boolean
+  rows: TopicRow[]
   topics: string[]
+  topicKinds: Record<string, TopicKind>
   url: string
   enabled: boolean
   size: MapSize | undefined
   onResize: (size: MapSize | undefined) => void
-  onChangeTopic: (topic: string) => void
-  onAddTopic: (topic: string) => void
+  onChangeRows: (update: (current: TopicRow[]) => TopicRow[]) => void
+  onAddTopic: (topic: string, kind?: TopicKind) => void
   onRemove: () => void
 }
 
 type Size = { width: number; height: number }
-type Drag = Size & { x: number; y: number; pointer: number; initialSize: MapSize | undefined }
+type Drag = Size & { x: number; y: number; pointer: number; initialSize: MapSize | undefined; heightOnly: boolean }
 
 const number = new Intl.NumberFormat('zh-CN')
-const defaultPointSize = 1
 const minPointSize = 1
 const maxPointSize = 5
 const manualOption = '__manual__'
@@ -36,74 +48,145 @@ function formatDuration(seconds: number) {
     .map((part) => String(part).padStart(2, '0')).join(':')
 }
 
+function PointSizeControl({ value, onChange }: { value: number; onChange: (next: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <div className="point-size">
+      <label>
+        点大小
+        <input type="range" aria-label="调整点大小" min={minPointSize} max={maxPointSize} step="0.1"
+          value={value} onChange={(event) => { setDraft(null); onChange(event.currentTarget.valueAsNumber) }} />
+        <input className="compact-control" type="number" aria-label="点大小数值"
+          min={minPointSize} max={maxPointSize} step="0.1" value={draft ?? value}
+          onChange={(event) => {
+            const { value, valueAsNumber } = event.currentTarget
+            setDraft(value)
+            if (valueAsNumber >= minPointSize && valueAsNumber <= maxPointSize) onChange(valueAsNumber)
+          }}
+          onBlur={(event) => {
+            const next = event.currentTarget.valueAsNumber
+            if (Number.isFinite(next)) {
+              onChange(Math.round(Math.min(maxPointSize, Math.max(minPointSize, next)) * 10) / 10)
+            }
+            setDraft(null)
+          }}
+          onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+      </label>
+    </div>
+  )
+}
+
 export function MapPanel({
-  topic, topics, isPath, url, enabled, size, onResize, onChangeTopic, onAddTopic, onRemove,
+  rows, topics, topicKinds, url, enabled, size, onResize, onChangeRows, onAddTopic, onRemove,
 }: MapPanelProps) {
-  const [manualTopic, setManualTopic] = useState('')
   const [pointLimit, setPointLimit] = useState<PointLimit>(defaultPointLimit)
-  const [pointSize, setPointSize] = useState(defaultPointSize)
-  const [sizeText, setSizeText] = useState(String(defaultPointSize))
-  const [color, setColor] = useState(initialCloudColor)
   const [grid, setGrid] = useState(true)
-  const [pathVisible, setPathVisible] = useState(true)
-  const [pathStyle, setPathStyle] = useState(defaultTrajectoryStyle)
   const [bev, setBev] = useState(false)
-  const [fitRequest, setFitRequest] = useState(0)
-  const [tick, setTick] = useState(0)
-  const [startedAt, setStartedAt] = useState<number | null>(null)
+  const [tick, setTick] = useState(() => Date.now())
+  const [manualTopic, setManualTopic] = useState('')
+  const [manualKind, setManualKind] = useState<TopicKind>('cloud')
+  const [manualError, setManualError] = useState('')
   const panel = useRef<HTMLElement>(null)
+  const topicList = useRef<HTMLDivElement>(null)
   const topicDialog = useRef<HTMLDialogElement>(null)
+  const manualRow = useRef(0)
+  const nextRow = useRef(1)
+  const pendingFocus = useRef<number | null>(null)
   const drag = useRef<Drag | null>(null)
-  const source = useMemo(() => cloudSource(topic, isPath), [topic, isPath])
-  const { connection, cloud, trajectory, error, exportCloud } = useCloudStream(url, source, enabled, pointLimit, color.heights)
-  const matchingFrame = !cloud || !trajectory || cloud.frame === trajectory.frame
-  const trajectoryStatus = !source?.pathTopic ? '—'
-    : !trajectory ? '等待轨迹'
-    : !matchingFrame ? '坐标系不一致'
-    : `${number.format(trajectory.positions.length / 3)} 个位姿`
-  const hasData = cloud !== null || trajectory !== null
-  const elapsed = startedAt === null ? 0 : Math.floor(Math.max(0, tick - startedAt) / 1000)
-  const visiblePoints = cloud ? cloud.positions.length / 3 : 0
-  const stale = cloud && (connection !== 'connected' || tick - cloud.receivedAt > 3500)
-  const waitingText = connection === 'connected'
-    ? source?.topic
-      ? cloud ? '当前消息没有可显示的点' : `等待 ${source.topic} 的点云`
-      : trajectory ? '当前消息没有可显示的轨迹' : `等待 ${source?.pathTopic} 的轨迹`
-    : connection === 'disconnected' ? '等待连接 rosbridge' : '正在连接 rosbridge'
+
+  const sources = useMemo(() => rows.flatMap((row): MapSource[] => {
+    if (!row.topic) return []
+    const kind = topicKinds[row.topic] ?? guessTopicKind(row.topic)
+    return [kind === 'cloud' ? { topic: row.topic, kind, heights: row.color.heights } : { topic: row.topic, kind }]
+  }), [rows, topicKinds])
+  const stream = useCloudStream(url, sources, enabled, pointLimit)
+  const { clouds, paths } = stream
+  const { cloudLayers, pathLayers, metrics, frame, received, original, cloudCount } = useMemo(() => {
+    const rowByTopic = new Map(rows.map((row) => [row.topic, row]))
+    const layers = sources.map((source) => {
+      const cloud = source.kind === 'cloud' ? clouds[source.topic]?.cloud : undefined
+      const path = source.kind === 'path' ? paths[source.topic]?.trajectory : undefined
+      return { source, cloud, path, frame: cloud?.frame ?? path?.frame }
+    })
+    const frame = layers.find(({ frame }) => frame && frame !== '—')?.frame
+    const cloudLayers: CloudLayer[] = []
+    const pathLayers: PathLayer[] = []
+    let remaining: number = pointLimit
+    let cloudCount = 0
+    let received = 0
+    let original = 0
+    const metrics = layers.map(({ source, cloud, path, frame: layerFrame }) => {
+      const { topic, kind } = source
+      const row = rowByTopic.get(topic)!
+      const matches = !frame || !layerFrame || frame === layerFrame
+      let visiblePoints = 0
+      if (kind === 'cloud') cloudCount++
+      if (cloud) {
+        received++
+        original += cloud.storedPoints
+        if (matches) {
+          visiblePoints = Math.min(remaining, cloud.positions.length / 3)
+          remaining -= visiblePoints
+          if (visiblePoints) cloudLayers.push({
+            topic, cloud, visiblePoints, pointSize: row.pointSize,
+            solidColor: row.color.mode === 'solid' ? row.color.solid : null,
+          })
+        }
+      }
+      if (matches && row.pathVisible && path?.positions.length) {
+        pathLayers.push({ topic, trajectory: path, style: row.pathStyle })
+      }
+      return { row, kind, cloud, path, matches, visiblePoints }
+    })
+    return { cloudLayers, pathLayers, metrics, frame, received, original, cloudCount }
+  }, [sources, rows, clouds, paths, pointLimit])
 
   useEffect(() => {
-    setStartedAt(null)
-    if (!topic) return
+    if (!sources.length) return
+    setTick(Date.now())
     const timer = setInterval(() => setTick(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [topic, url])
+  }, [sources.length])
 
   useEffect(() => {
-    if (hasData) setStartedAt((current) => current ?? Date.now())
-  }, [hasData, topic, url])
+    if (pendingFocus.current === null) return
+    const select = topicList.current?.querySelector<HTMLSelectElement>(`[data-row="${pendingFocus.current}"]`)
+    select?.focus()
+    pendingFocus.current = null
+  }, [rows.length])
 
-  function commitPointSize(value: number) {
-    const clamped = Number.isFinite(value) ? Math.min(maxPointSize, Math.max(minPointSize, value)) : pointSize
-    const rounded = Math.round(clamped * 10) / 10
-    setPointSize(rounded)
-    setSizeText(String(rounded))
+  function changeRow(id: number, values: Partial<Omit<TopicRow, 'id'>>) {
+    onChangeRows((current) => current.map((row) => row.id === id ? { ...row, ...values } : row))
   }
 
-  function selectTopic(next: string) {
+  function addRow() {
+    const id = nextRow.current++
+    pendingFocus.current = id
+    onChangeRows((current) => [...current, makeTopicRow(id)])
+  }
+
+  function selectTopic(id: number, next: string) {
     if (next === manualOption) {
+      manualRow.current = id
       setManualTopic('')
+      setManualKind('cloud')
+      setManualError('')
       topicDialog.current?.showModal()
     } else {
-      onChangeTopic(next)
+      changeRow(id, { topic: next })
     }
   }
 
   function submitTopic(event: React.FormEvent) {
     event.preventDefault()
-    const next = manualTopic.trim()
-    if (!next) return
-    onAddTopic(next)
-    onChangeTopic(next)
+    const topic = manualTopic.trim()
+    if (!topic) return
+    if (rows.some((row) => row.id !== manualRow.current && row.topic === topic)) {
+      setManualError('当前地图已订阅此 topic。')
+      return
+    }
+    onAddTopic(topic, topicKinds[topic] ?? manualKind)
+    changeRow(manualRow.current, { topic })
     topicDialog.current?.close()
   }
 
@@ -119,148 +202,153 @@ export function MapPanel({
     '--map-width': size?.width === undefined ? undefined : `${size.width}px`,
     '--map-height': size?.height === undefined ? undefined : `${size.height}px`,
   } as CSSProperties
-  const topicOptions = topic && !topics.includes(topic) ? [...topics, topic] : topics
+  const waitingText = stream.connection === 'connected' ? '等待所选 topic 的点云或轨迹'
+    : stream.connection === 'disconnected' ? '等待连接 rosbridge' : '正在连接 rosbridge'
+  const firstTopic = sources[0]?.topic
 
   return (
     <section ref={panel} className={size?.width === undefined ? 'panel map-card' : 'panel map-card resized'} style={style}
-      aria-label={topic ? `地图 ${topic}` : '空白地图'}>
+      aria-label={firstTopic ? `地图 ${firstTopic}` : '空白地图'}>
       <header className="panel-header">
-        <label className="topic-field">
-          <span>Topic</span>
-          <select className="compact-control topic-select" value={topic}
-            onChange={(event) => selectTopic(event.currentTarget.value)}>
-            <option value="">选择点云或轨迹 topic</option>
-            {topicOptions.map((name) => <option value={name} key={name}>{name}</option>)}
-            <option value={manualOption}>手动输入 topic…</option>
-          </select>
-        </label>
+        <div className="topic-list" ref={topicList}>
+          {rows.map(({ id, topic }, i) => (
+            <div className="topic-row" key={id}>
+              <label className="topic-field">
+                <span>Topic</span>
+                <select className="compact-control topic-select" data-row={id} value={topic} title={topic}
+                  aria-label={`Topic ${i + 1}`} onChange={(event) => selectTopic(id, event.currentTarget.value)}>
+                  <option value="">选择点云或轨迹 topic</option>
+                  {(topic && !topics.includes(topic) ? [...topics, topic] : topics).map((name) =>
+                    <option value={name} key={name} disabled={topic !== name && sources.some((source) => source.topic === name)}>
+                      {name}
+                    </option>)}
+                  <option value={manualOption}>手动输入 topic…</option>
+                </select>
+              </label>
+              {rows.length > 1 && (
+                <button type="button" className="button quiet icon-button" aria-label={`移除 Topic ${i + 1}`}
+                  title="移除此 topic" onClick={() => onChangeRows((current) => current.filter((row) => row.id !== id))}>×</button>
+              )}
+            </div>
+          ))}
+        </div>
         <div className="map-actions">
-          <button type="button" className="button quiet" onClick={() => setFitRequest((value) => value + 1)} disabled={!topic}>适配视野</button>
+          <button type="button" className="button quiet icon-button" aria-label="新增 topic"
+            title="新增 topic" onClick={addRow}>+</button>
           <button type="button" className="button quiet" aria-pressed={bev} title="切换俯视图"
-            onClick={() => setBev((value) => !value)} disabled={!topic}>BEV</button>
-          <button type="button" className="button quiet icon-button" aria-label="移除地图" title="移除地图" onClick={onRemove}>×</button>
+            onClick={() => setBev((value) => !value)} disabled={!firstTopic}>BEV</button>
+          <button type="button" className="button quiet icon-button" aria-label="移除地图"
+            title="移除地图" onClick={onRemove}>×</button>
         </div>
       </header>
 
-      {source ? (
-        <CloudViewport
-          key={topic}
-          cloud={cloud}
-          trajectory={pathVisible && matchingFrame ? trajectory : null}
-          trajectoryStyle={pathStyle}
-          solidColor={color.mode === 'solid' ? color.solid : null}
-          bev={bev}
-          pointSize={pointSize}
-          gridVisible={grid}
-          fitRequest={fitRequest}
-          waitingText={waitingText}
-        />
+      {firstTopic ? (
+        <CloudViewport clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
+          waitingText={stream.errors[''] || waitingText}>
+          {cloudCount > 0 && (
+            <div className="viewport-stats">
+              <span title="已收到消息的点云 topic 数">已收到点云 {received}/{cloudCount}</span>
+              <span title="所有已选点云保留的有效 XYZ 点">原始点云 {received ? `${number.format(original)} 点` : '—'}</span>
+            </div>
+          )}
+        </CloudViewport>
       ) : (
         <div className="viewport empty-viewport">
           <div><span className="target" aria-hidden="true" />从上方下拉框选择点云或轨迹 topic</div>
         </div>
       )}
 
-      {source && (
-        <>
-          <div className="viewer-footer">
-            <span className="runtime">
-              运行时长 <span className="runtime-value" role="timer">{formatDuration(elapsed)}</span>
-            </span>
-            {source.topic && (
-              <>
-                <label className="limit-control">
-                  显示上限
-                  <select className="compact-control" value={pointLimit}
-                    onChange={(event) => setPointLimit(Number(event.currentTarget.value) as PointLimit)}>
-                    {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
-                  </select>
-                </label>
-                <CloudColorPicker value={color} onChange={setColor} />
-                <div className="point-size">
-                  <label>
-                    点大小
-                    <input type="range" aria-label="调整点大小" min={minPointSize} max={maxPointSize} step="0.1"
-                      value={pointSize} onChange={(event) => commitPointSize(event.currentTarget.valueAsNumber)} />
-                    <input className="compact-control" type="number" aria-label="点大小数值" min={minPointSize} max={maxPointSize} step="0.1" value={sizeText}
-                      onChange={(event) => {
-                        const { value, valueAsNumber } = event.currentTarget
-                        setSizeText(value)
-                        if (valueAsNumber >= minPointSize && valueAsNumber <= maxPointSize) setPointSize(valueAsNumber)
-                      }}
-                      onBlur={(event) => commitPointSize(event.currentTarget.valueAsNumber)}
-                      onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-                  </label>
-                </div>
-              </>
-            )}
-            {source.pathTopic && (
-              <>
-                <TrajectoryStylePicker value={pathStyle} onChange={setPathStyle} />
-                <label className="checkbox">
-                  <input type="checkbox" checked={pathVisible} onChange={(event) => setPathVisible(event.currentTarget.checked)} />轨迹
-                </label>
-              </>
-            )}
-            <label className="checkbox">
-              <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
-            </label>
-          </div>
+      <div className="viewer-footer">
+        <label className="limit-control">
+          点云上限
+          <select className="compact-control" value={pointLimit}
+            onChange={(event) => setPointLimit(Number(event.currentTarget.value) as PointLimit)}>
+            {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
+          </select>
+        </label>
+      </div>
 
-          <details className="map-details">
-            <summary>
-              <span className="stream-state">
-                <span className={visiblePoints && !stale ? 'ready' : ''} aria-hidden="true" />
-                {visiblePoints ? (stale ? '保留已接收点云' : `显示 ${number.format(visiblePoints)} 点`)
-                  : source.topic && cloud ? '当前没有有效点' : '数据详情'}
-              </span>
-              {visiblePoints > 0 && stale && <span>{number.format(visiblePoints)} 点</span>}
-            </summary>
-            <dl className="metrics">
-              {source.topic && (
-                <>
-                  <div><dt>收到点数</dt><dd>{cloud ? number.format(cloud.sourcePoints) : '—'}</dd></div>
-                  <div><dt>原始点数</dt><dd>{cloud ? number.format(cloud.storedPoints) : '—'}</dd></div>
-                  <div><dt>显示点数</dt><dd>{cloud ? number.format(visiblePoints) : '—'}</dd></div>
-                  <div><dt>ROS 时间</dt><dd>{cloud?.stamp ?? '—'}</dd></div>
-                </>
-              )}
-              <div><dt>坐标系</dt><dd>{cloud?.frame ?? trajectory?.frame ?? '—'}</dd></div>
-              {source.pathTopic && <div><dt>轨迹</dt><dd title={source.pathTopic}>{trajectoryStatus}</dd></div>}
-              {cloud?.voxelSize && <div><dt>体素边长</dt><dd>{cloud.voxelSize.toPrecision(3)} m</dd></div>}
-            </dl>
-            {source.topic && (
-              <button className="button quiet" type="button" disabled={!cloud?.storedPoints} onClick={exportCloud}>
-                保存原始点云（PCD）
-              </button>
-            )}
-          </details>
-        </>
+      {metrics.length > 0 && (
+        <div className="map-details-list">
+          {metrics.map(({ row, kind, cloud, path, matches, visiblePoints }, i) => {
+            const { id, topic } = row
+            const startedAt = kind === 'cloud' ? clouds[topic]?.startedAt : paths[topic]?.startedAt
+            const elapsed = startedAt ? Math.floor(Math.max(0, tick - startedAt) / 1000) : 0
+            const stale = cloud && (stream.connection !== 'connected' || tick - cloud.receivedAt > 3500)
+            const status = !matches ? `坐标系不一致（地图使用 ${frame}）`
+              : kind === 'path' ? path ? `${number.format(path.positions.length / 3)} 个位姿` : '等待轨迹'
+                : !cloud ? '等待点云' : stale ? '保留已接收点云' : '已收到点云'
+            return (
+              <details className="map-details" key={id}>
+                <summary title={topic}>{topic}</summary>
+                <div className="topic-settings">
+                  {kind === 'cloud' ? (
+                    <>
+                      <CloudColorPicker value={row.color} onChange={(color) => changeRow(id, { color })} />
+                      <PointSizeControl value={row.pointSize} onChange={(pointSize) => changeRow(id, { pointSize })} />
+                    </>
+                  ) : (
+                    <>
+                      <TrajectoryStylePicker value={row.pathStyle} onChange={(pathStyle) => changeRow(id, { pathStyle })} />
+                      <label className="checkbox">
+                        <input type="checkbox" checked={row.pathVisible}
+                          onChange={(event) => changeRow(id, { pathVisible: event.currentTarget.checked })} />显示轨迹
+                      </label>
+                    </>
+                  )}
+                  {i === 0 && (
+                    <label className="checkbox">
+                      <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格（整张地图）
+                    </label>
+                  )}
+                </div>
+                <dl className="metrics">
+                  <div><dt>{kind === 'cloud' ? '点云状态' : '轨迹状态'}</dt><dd title={status}>{status}</dd></div>
+                  <div><dt>坐标系</dt><dd>{cloud?.frame ?? path?.frame ?? '—'}</dd></div>
+                  <div><dt>运行时长</dt><dd role="timer">{formatDuration(elapsed)}</dd></div>
+                  {kind === 'cloud' && (
+                    <>
+                      <div><dt>原始点云</dt><dd>{cloud ? number.format(cloud.storedPoints) : '—'}</dd></div>
+                      <div><dt>显示点数</dt><dd>{cloud ? number.format(visiblePoints) : '—'}</dd></div>
+                      <div><dt>ROS 时间</dt><dd>{cloud?.stamp ?? '—'}</dd></div>
+                      {cloud?.voxelSize && <div><dt>体素边长</dt><dd>{cloud.voxelSize.toPrecision(3)} m</dd></div>}
+                    </>
+                  )}
+                </dl>
+                {kind === 'cloud' && (
+                  <button className="button quiet" type="button" disabled={!cloud?.storedPoints}
+                    onClick={() => stream.exportCloud(topic)}>保存原始点云（PCD）</button>
+                )}
+                {stream.errors[topic] && <p className="error" role="alert">{stream.errors[topic]}</p>}
+              </details>
+            )
+          })}
+        </div>
       )}
-      {source && error && <p className="error map-error" role="alert">{error}</p>}
 
       <footer className="resize-strip">
         <button className="resize-handle" type="button" aria-label="调整地图大小"
-          title="拖动或按方向键调整地图大小，双击恢复自动布局"
+          title="拖动调整宽高，按住 Ctrl 只调整高度，双击恢复自动布局"
           onPointerDown={(event) => {
             const bounds = panel.current?.getBoundingClientRect()
             if (event.button !== 0 || !bounds) return
             event.currentTarget.setPointerCapture(event.pointerId)
             drag.current = {
               width: bounds.width, height: bounds.height, initialSize: size,
-              x: event.clientX, y: event.clientY, pointer: event.pointerId,
+              x: event.clientX, y: event.clientY, pointer: event.pointerId, heightOnly: event.ctrlKey,
             }
           }}
           onPointerMove={(event) => {
             const start = drag.current
-            if (start?.pointer === event.pointerId) {
-              resizeFrom(start, start.initialSize, event.clientX - start.x, event.clientY - start.y)
-            }
+            if (start?.pointer !== event.pointerId) return
+            const heightOnly = start.heightOnly || event.ctrlKey
+            resizeFrom(start, heightOnly ? size : start.initialSize,
+              heightOnly ? 0 : event.clientX - start.x, event.clientY - start.y)
           }}
           onLostPointerCapture={() => { drag.current = null }}
           onDoubleClick={() => onResize(undefined)}
           onKeyDown={(event) => {
-            const dx = event.key === 'ArrowLeft' ? -32 : event.key === 'ArrowRight' ? 32 : 0
+            const dx = event.ctrlKey ? 0 : event.key === 'ArrowLeft' ? -32 : event.key === 'ArrowRight' ? 32 : 0
             const dy = event.key === 'ArrowUp' ? -32 : event.key === 'ArrowDown' ? 32 : 0
             const bounds = panel.current?.getBoundingClientRect()
             if ((dx || dy) && bounds) {
@@ -276,9 +364,21 @@ export function MapPanel({
           <header className="dialog-header"><h2>点云或轨迹 topic</h2></header>
           <label className="topic-input">ROS 话题名称
             <input className="compact-control" type="text" required pattern={topicPattern}
-              placeholder="/aft_pgo_map_1" value={manualTopic} onChange={(event) => setManualTopic(event.currentTarget.value)}
-              autoComplete="off" spellCheck={false} />
+              placeholder="/aft_pgo_map_1" value={manualTopic} onChange={(event) => {
+                const topic = event.currentTarget.value
+                setManualTopic(topic)
+                setManualKind(topicKinds[topic] ?? guessTopicKind(topic))
+                setManualError('')
+              }} autoComplete="off" spellCheck={false} />
           </label>
+          <label className="topic-input">消息类型
+            <select className="compact-control" value={topicKinds[manualTopic] ?? manualKind}
+              disabled={!!topicKinds[manualTopic]} onChange={(event) => setManualKind(event.currentTarget.value as TopicKind)}>
+              <option value="cloud">点云（sensor_msgs/PointCloud2）</option>
+              <option value="path">轨迹（nav_msgs/Path）</option>
+            </select>
+          </label>
+          {manualError && <p className="error" role="alert">{manualError}</p>}
           <footer className="dialog-actions">
             <button className="button quiet" type="button" onClick={() => topicDialog.current?.close()}>取消</button>
             <button className="button primary" type="submit">监听</button>

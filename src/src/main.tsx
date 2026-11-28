@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MapPanel, type MapSize } from './MapPanel'
-import { firstTopic, topicPattern, useRosTopics } from './rosTopics'
+import { makeTopicRow, MapPanel, type MapSize, type TopicRow } from './MapPanel'
+import { firstTopic, topicPattern, useRosTopics, type TopicKind } from './rosTopics'
 import './styles.css'
 
 const defaultUrl = 'ws://127.0.0.1:9090'
@@ -24,14 +24,14 @@ function readDefaultTopic() {
   return firstTopic
 }
 
-type MapLayout = { id: number; topic: string; size?: MapSize }
+type MapLayout = { id: number; rows: TopicRow[]; size?: MapSize }
 type Rail = 'left' | 'right'
 type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
 
 function App() {
   const [defaultDraft, setDefaultDraft] = useState(readDefaultTopic)
   const [defaultStatus, setDefaultStatus] = useState('')
-  const [maps, setMaps] = useState<MapLayout[]>(() => [{ id: 0, topic: defaultDraft }])
+  const [maps, setMaps] = useState<MapLayout[]>(() => [{ id: 0, rows: [makeTopicRow(0, defaultDraft)] }])
   const nextId = useRef(1)
   const workspace = useRef<HTMLElement>(null)
   const widthSnapshot = useRef<WidthSnapshot | null>(null)
@@ -41,8 +41,10 @@ function App() {
   const [url, setUrl] = useState(defaultUrl)
   const [enabled, setEnabled] = useState(true)
   const [manualTopics, setManualTopics] = useState<string[]>([])
-  const { topics, pathTopics, connection, discoveryError } = useRosTopics(url, enabled)
+  const [manualKinds, setManualKinds] = useState<Record<string, TopicKind>>({})
+  const { topics, topicKinds, connection, discoveryError } = useRosTopics(url, enabled)
   const choices = useMemo(() => [...new Set([...topics, ...manualTopics])], [topics, manualTopics])
+  const kinds = useMemo(() => ({ ...manualKinds, ...topicKinds }), [manualKinds, topicKinds])
   const [statusText, statusClass] = statuses[connection]
 
   function toggleRail(side: Rail) {
@@ -80,16 +82,17 @@ function App() {
     const id = nextId.current++
     setMaps((current) => [
       ...current.map((map) => map.size?.width === undefined ? map : { ...map, size: { height: map.size.height } }),
-      { id, topic: '' },
+      { id, rows: [makeTopicRow(0)] },
     ])
   }
 
-  function addTopic(topic: string) {
+  function addTopic(topic: string, kind?: TopicKind) {
     setManualTopics((current) => current.includes(topic) ? current : [...current, topic])
+    if (kind) setManualKinds((current) => ({ ...current, [topic]: kind }))
   }
 
-  function setMapTopic(id: number, topic: string) {
-    setMaps((current) => current.map((map) => map.id === id ? { ...map, topic } : map))
+  function setMapRows(id: number, update: (current: TopicRow[]) => TopicRow[]) {
+    setMaps((current) => current.map((map) => map.id === id ? { ...map, rows: update(map.rows) } : map))
   }
 
   function setMapSize(id: number, size: MapSize | undefined) {
@@ -102,9 +105,11 @@ function App() {
     if (!topic) return
     addTopic(topic)
     if (maps[0]) {
-      setMapTopic(maps[0].id, topic)
+      setMapRows(maps[0].id, ([first, ...rest]) => [
+        { ...first, topic }, ...rest.filter((row) => row.topic !== topic),
+      ])
     } else {
-      setMaps([{ id: nextId.current++, topic }])
+      setMaps([{ id: nextId.current++, rows: [makeTopicRow(0, topic)] }])
     }
 
     try {
@@ -143,10 +148,10 @@ function App() {
         </aside>
 
         <main className="workspace" ref={workspace} aria-label="地图工作区">
-          {maps.map(({ id, topic, size }) => (
-            <MapPanel key={id} topic={topic} topics={choices} isPath={pathTopics.includes(topic)}
+          {maps.map(({ id, rows, size }) => (
+            <MapPanel key={id} rows={rows} topics={choices} topicKinds={kinds}
               url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
-              onChangeTopic={(next) => setMapTopic(id, next)} onAddTopic={addTopic}
+              onChangeRows={(update) => setMapRows(id, update)} onAddTopic={addTopic}
               onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
           ))}
         </main>

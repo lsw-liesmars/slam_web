@@ -44,6 +44,10 @@ export class CloudBuffer {
   private sampleLimit = 0
   private sampledChunks = 0
 
+  get storedPoints() {
+    return this.pointCount
+  }
+
   add(cloud: PointCloud, replace: boolean) {
     if (replace || (this.latest && this.latest.frame !== cloud.frame)) {
       this.chunks = []
@@ -63,7 +67,17 @@ export class CloudBuffer {
 
     let positions: Float32Array<ArrayBuffer>
     let voxelSize: number | null = null
-    if (this.pointCount <= limit) {
+    if (limit < 8 && this.pointCount > limit) {
+      // A voxel grid centered at the origin can keep points in eight octants at any scale.
+      positions = new Float32Array(limit * 3)
+      let cursor = 0
+      for (const chunk of this.chunks) {
+        const count = Math.min(positions.length - cursor, chunk.length)
+        positions.set(chunk.subarray(0, count), cursor)
+        cursor += count
+        if (cursor === positions.length) break
+      }
+    } else if (this.pointCount <= limit) {
       positions = new Float32Array(this.pointCount * 3)
       let cursor = 0
       for (const chunk of this.chunks) {
@@ -81,8 +95,8 @@ export class CloudBuffer {
     for (let i = 0; i < positions.length; i++) {
       if (!Number.isFinite(positions[i])) positions[i] = Math.sign(positions[i]) * maxFloat
     }
-    const { frame, sourcePoints, stamp, receivedAt } = this.latest
-    return { positions, frame, sourcePoints, stamp, receivedAt, storedPoints: this.pointCount, voxelSize }
+    const { frame, stamp, receivedAt } = this.latest
+    return { positions, frame, stamp, receivedAt, storedPoints: this.pointCount, voxelSize }
   }
 
   exportPcd() {
