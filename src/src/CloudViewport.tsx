@@ -32,7 +32,8 @@ type ViewportProps = {
 
 type Points = THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
 type CloudObject = { points: Points; data: RenderCloud }
-type PathObject = { line: Line2; endpoint: Points; data: Trajectory }
+type PoseMarker = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
+type PathObject = { line: Line2; endpoint: Points; marker: PoseMarker; data: Trajectory | null }
 
 type Scene = {
   updateLayers: (clouds: CloudLayer[], paths: PathLayer[]) => void
@@ -98,11 +99,34 @@ export function CloudViewport({
     grid.position.z = -0.02
     world.add(grid)
 
+    const endpointGeometry = new THREE.BufferGeometry()
+    endpointGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3))
+    const markerGeometry = new THREE.BufferGeometry()
+    // The longer, bright tip points along the pose's local +X axis.
+    markerGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+      1, 0, 0, 0, 0.55, 0, 0, -0.55, 0,
+      -0.65, 0, 0, 0, -0.55, 0, 0, 0.55, 0,
+    ], 3))
+    markerGeometry.setAttribute('color', new THREE.Float32BufferAttribute([
+      1, 1, 1, 1, 1, 1, 1, 1, 1,
+      0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35,
+    ], 3))
+    const projectedPose = new THREE.Vector3()
+
     let frame: number | null = null
     const render = () => {
       if (frame !== null) return
       frame = requestAnimationFrame(() => {
         frame = null
+        camera.updateMatrixWorld()
+        const height = Math.max(1, element.clientHeight)
+        for (const { marker } of pathObjects.values()) {
+          if (!marker.visible) continue
+          const worldHeight = camera === overhead ? (overhead.top - overhead.bottom) / overhead.zoom
+            : 2 * Math.max(perspective.near, -projectedPose.copy(marker.position).applyMatrix4(perspective.matrixWorldInverse).z)
+              * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2)) / perspective.zoom
+          marker.scale.setScalar(12 * worldHeight / height)
+        }
         renderer.render(world, camera)
       })
     }
@@ -241,12 +265,12 @@ export function CloudViewport({
       points.material.dispose()
     }
 
-    const removePath = ({ line, endpoint }: PathObject) => {
-      world.remove(line, endpoint)
+    const removePath = ({ line, endpoint, marker }: PathObject) => {
+      world.remove(line, endpoint, marker)
       line.geometry.dispose()
       line.material.dispose()
-      endpoint.geometry.dispose()
       endpoint.material.dispose()
+      marker.material.dispose()
     }
 
     const updateLayers = (cloudLayers: CloudLayer[], pathLayers: PathLayer[]) => {
@@ -309,38 +333,42 @@ export function CloudViewport({
         let object = pathObjects.get(topic)
         if (!object) {
           const line = new Line2(new LineGeometry(), new LineMaterial({ depthTest: false, depthWrite: false }))
-          const endpoint = new THREE.Points(new THREE.BufferGeometry(),
+          const endpoint = new THREE.Points(endpointGeometry,
             new THREE.PointsMaterial({ sizeAttenuation: false, depthTest: false, depthWrite: false }))
+          const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({
+            side: THREE.DoubleSide, vertexColors: true, depthTest: false, depthWrite: false,
+          }))
           line.renderOrder = 1
           endpoint.renderOrder = 2
-          object = { line, endpoint, data: trajectory }
+          marker.renderOrder = 2
+          object = { line, endpoint, marker, data: null }
           pathObjects.set(topic, object)
-          world.add(line, endpoint)
+          world.add(line, endpoint, marker)
           topicsChanged = true
         }
 
-        const { line, endpoint } = object
-        if (object.data !== trajectory || !endpoint.geometry.getAttribute('position')) {
-          const positions = trajectory.positions
+        const { line, endpoint, marker } = object
+        if (object.data !== trajectory) {
+          const { positions, latestOrientation } = trajectory
           const geometry = new LineGeometry()
-          const endpointGeometry = new THREE.BufferGeometry()
           if (positions.length >= 6) geometry.setPositions(positions)
-          endpointGeometry.setAttribute('position', new THREE.BufferAttribute(positions.slice(-3), 3))
-          endpointGeometry.computeBoundingBox()
-          endpointGeometry.computeBoundingSphere()
           line.geometry.dispose()
-          endpoint.geometry.dispose()
           line.geometry = geometry
-          endpoint.geometry = endpointGeometry
           line.visible = positions.length >= 6
+          endpoint.position.fromArray(positions, positions.length - 3)
+          endpoint.visible = !latestOrientation
+          marker.position.copy(endpoint.position)
+          marker.visible = latestOrientation !== null
+          if (latestOrientation) marker.quaternion.set(...latestOrientation)
           object.data = trajectory
         }
         line.material.color.set(style.color)
         line.material.linewidth = style.width
         endpoint.material.color.set(style.color)
         endpoint.material.size = Math.max(3, style.width * 2.4)
-        const pathBounds = line.visible ? line.geometry.boundingBox : endpoint.geometry.boundingBox
-        if (pathBounds) bounds.union(pathBounds)
+        marker.material.color.set(style.color)
+        if (line.visible && line.geometry.boundingBox) bounds.union(line.geometry.boundingBox)
+        else bounds.expandByPoint(endpoint.position)
       }
 
       if (!bounds.isEmpty()) {
@@ -353,8 +381,15 @@ export function CloudViewport({
       } else {
         moved = false
       }
-      if (topicsChanged && !moved && !bounds.isEmpty()) fit()
-      else render()
+      if (!moved && !bounds.isEmpty()) {
+        camera.updateMatrixWorld()
+        const poseOutsideView = Array.from(pathObjects.values()).some(({ endpoint }) => {
+          const { x, y, z } = projectedPose.copy(endpoint.position).project(camera)
+          return Math.abs(x) > 0.94 || Math.abs(y) > 0.94 || Math.abs(z) > 1
+        })
+        if (topicsChanged || poseOutsideView) fit()
+        else render()
+      } else render()
     }
 
     scene.current = { updateLayers, setBev, showGrid: (visible) => { grid.visible = visible; render() } }
@@ -379,6 +414,8 @@ export function CloudViewport({
       controls.dispose()
       cloudObjects.forEach(removeCloud)
       pathObjects.forEach(removePath)
+      endpointGeometry.dispose()
+      markerGeometry.dispose()
       grid.dispose()
       renderer.dispose()
       renderer.forceContextLoss()

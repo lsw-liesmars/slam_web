@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type R
 import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudColorPicker'
 import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
 import type { MapSource } from './cloudWorker'
-import { defaultPointLimit, pointLimits, type PointLimit } from './pointCloud'
+import { defaultPointLimit, pointLimits } from './pointCloud'
 import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
@@ -94,7 +94,10 @@ function PointSizeControl({ value, onChange }: { value: number; onChange: (next:
 export function MapPanel({
   rows, topics, topicKinds, defaultFrame, url, enabled, size, onResize, onChangeRows, onAddTopic, onRemove,
 }: MapPanelProps) {
-  const [pointLimit, setPointLimit] = useState<PointLimit>(defaultPointLimit)
+  const [pointLimit, setPointLimit] = useState(defaultPointLimit)
+  const [customPointLimit, setCustomPointLimit] = useState<string | null>(null)
+  const [pointLimitError, setPointLimitError] = useState(false)
+  const pointLimitErrorId = useId()
   const [frameOverride, setFrameOverride] = useState<string | null>(null)
   const [grid, setGrid] = useState(true)
   const [bev, setBev] = useState(false)
@@ -121,23 +124,19 @@ export function MapPanel({
   )), [selections])
   const stream = useCloudStream(url, sources, enabled, pointLimit)
   const { clouds, paths } = stream
-  const { cloudLayers, pathLayers, metrics, received, original, cloudCount } = useMemo(() => {
+  const { cloudLayers, pathLayers, metrics, displayedPoints, original } = useMemo(() => {
     const cloudLayers: CloudLayer[] = []
     const pathLayers: PathLayer[] = []
-    let remaining: number = pointLimit
-    let cloudCount = 0
-    let received = 0
-    let original = 0
+    let remaining = pointLimit
+    let original: number | null = null
     const metrics = selections.map(({ row, topic, kind }) => {
       const cloud = kind === 'cloud' ? clouds[topic] : undefined
       const path = kind === 'path' ? paths[topic] : undefined
       const layerFrame = cloud?.frame ?? path?.frame
       const matches = !layerFrame || frame === layerFrame.replace(/^\/+/, '')
       let visiblePoints = 0
-      if (kind === 'cloud') cloudCount++
       if (cloud) {
-        received++
-        original += cloud.storedPoints
+        original = (original ?? 0) + cloud.storedPoints
         if (matches) {
           visiblePoints = Math.min(remaining, cloud.positions.length / 3)
           remaining -= visiblePoints
@@ -152,7 +151,7 @@ export function MapPanel({
       }
       return { row, topic, kind, cloud, path, matches, visiblePoints }
     })
-    return { cloudLayers, pathLayers, metrics, received, original, cloudCount }
+    return { cloudLayers, pathLayers, metrics, displayedPoints: pointLimit - remaining, original }
   }, [selections, clouds, paths, pointLimit, frame])
 
   useEffect(() => {
@@ -297,10 +296,10 @@ export function MapPanel({
       {firstTopic ? (
         <CloudViewport clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
           waitingText={stream.errors[''] || waitingText}>
-          {cloudCount > 0 && (
+          {metrics.some(({ kind }) => kind === 'cloud') && (
             <div className="viewport-stats">
-              <span title="已收到消息的点云 topic 数">已收到点云 {received}/{cloudCount}</span>
-              <span title="所有已选点云保留的有效 XYZ 点">原始点云 {received ? `${number.format(original)} 点` : '—'}</span>
+              <span title="当前地图实际绘制的点数">当前地图点云 {number.format(displayedPoints)} 点</span>
+              <span title="所有已选点云保留的有效 XYZ 点">原始点云 {original === null ? '—' : `${number.format(original)} 点`}</span>
             </div>
           )}
         </CloudViewport>
@@ -313,31 +312,58 @@ export function MapPanel({
       <div className="viewer-footer">
         <label className="limit-control">
           点云上限
-          <select className="compact-control" value={pointLimit}
-            onChange={(event) => setPointLimit(Number(event.currentTarget.value) as PointLimit)}>
+          <select className="compact-control" value={customPointLimit === null ? pointLimit : manualOption}
+            onChange={(event) => {
+              const value = event.currentTarget.value
+              setPointLimitError(false)
+              if (value === manualOption) {
+                setCustomPointLimit(String(pointLimit))
+              } else {
+                setCustomPointLimit(null)
+                setPointLimit(Number(value))
+              }
+            }}>
             {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
+            <option value={manualOption}>手动输入…</option>
           </select>
         </label>
-        <div className="viewer-settings">
-          <label className="frame-control">
-            坐标系
-            <input className="compact-control" type="text" value={frameOverride ?? defaultFrame}
-              placeholder={defaultFrame} autoComplete="off" spellCheck={false}
-              onChange={(event) => setFrameOverride(event.currentTarget.value)}
-              onBlur={(event) => {
-                const value = event.currentTarget.value.trim().replace(/^\/+/, '')
-                setFrameOverride(!value || value === defaultFrame ? null : value)
-              }}
-              onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-          </label>
+        {customPointLimit !== null && (
+          <input className="compact-control custom-point-limit" type="number" aria-label="手动输入点云上限（点）"
+            min={1} max={Number.MAX_SAFE_INTEGER} step={1} value={customPointLimit} autoFocus
+            aria-invalid={pointLimitError} aria-describedby={pointLimitError ? pointLimitErrorId : undefined}
+            onChange={(event) => { setCustomPointLimit(event.currentTarget.value); setPointLimitError(false) }}
+            onBlur={(event) => {
+              const value = event.currentTarget.valueAsNumber
+              if (!Number.isSafeInteger(value) || value < 1) {
+                setPointLimitError(true)
+                return
+              }
+              setPointLimit(value)
+              setCustomPointLimit(String(value))
+            }}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+        )}
+        <label className="frame-control">
+          坐标系
+          <input className="compact-control" type="text" value={frameOverride ?? defaultFrame}
+            placeholder={defaultFrame} autoComplete="off" spellCheck={false}
+            onChange={(event) => setFrameOverride(event.currentTarget.value)}
+            onBlur={(event) => {
+              const value = event.currentTarget.value.trim().replace(/^\/+/, '')
+              setFrameOverride(!value || value === defaultFrame ? null : value)
+            }}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+        </label>
+        <div className="viewer-grid-export">
           <label className="checkbox">
             <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
           </label>
+          <button className="button quiet export-clouds" type="button" disabled={!original}
+            title="保存当前地图所有已选点云的原始 XYZ 数据"
+            onClick={() => stream.exportCloud()}>保存原始点云</button>
         </div>
-        <button className="button quiet export-clouds" type="button" disabled={!original}
-          title="保存当前地图所有已选点云的原始 XYZ 数据"
-          onClick={() => stream.exportCloud()}>保存原始点云（PCD）</button>
-        {stream.exportError && <p className="error export-error" role="alert">{stream.exportError}</p>}
+        {pointLimitError && <p className="error viewer-error" id={pointLimitErrorId} role="alert">点云上限请输入有效的正整数。</p>}
+        {stream.exportError && <p className="error viewer-error" role="alert">{stream.exportError}</p>}
       </div>
 
       {metrics.length > 0 && (
@@ -354,6 +380,8 @@ export function MapPanel({
                   <>
                     <CloudColorPicker value={row.color} onChange={(color) => changeRow(id, { color })} />
                     <PointSizeControl value={row.pointSize} onChange={(pointSize) => changeRow(id, { pointSize })} />
+                    <button className="button quiet" type="button" disabled={!cloud?.storedPoints}
+                      onClick={() => stream.exportCloud(topic)}>保存原始点云</button>
                   </>
                 ) : (
                   <>
@@ -362,6 +390,8 @@ export function MapPanel({
                       <input type="checkbox" checked={row.pathVisible}
                         onChange={(event) => changeRow(id, { pathVisible: event.currentTarget.checked })} />显示轨迹
                     </label>
+                    <button className="button quiet" type="button" disabled={!path?.poseCount}
+                      onClick={() => stream.exportTrajectory(topic)}>保存原始轨迹</button>
                   </>
                 )}>
                 <dl className="metrics">
@@ -376,13 +406,6 @@ export function MapPanel({
                     </>
                   )}
                 </dl>
-                {kind === 'cloud' ? (
-                  <button className="button quiet" type="button" disabled={!cloud?.storedPoints}
-                    onClick={() => stream.exportCloud(topic)}>保存原始点云（PCD）</button>
-                ) : (
-                  <button className="button quiet" type="button" disabled={!path?.poseCount}
-                    onClick={() => stream.exportTrajectory(topic)}>保存原始轨迹（TXT）</button>
-                )}
                 {stream.errors[topic] && <p className="error" role="alert">{stream.errors[topic]}</p>}
               </TopicDetails>
             )

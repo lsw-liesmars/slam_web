@@ -2,12 +2,12 @@
 
 import { CloudBuffer } from './cloudBuffer'
 import { prepareCloud, type HeightLimits, type RenderCloud } from './cloudRenderData'
-import { decodePointCloud, defaultPointLimit, type PointLimit } from './pointCloud'
+import { decodePointCloud, defaultPointLimit } from './pointCloud'
 import { decodeTrajectory, exportTrajectoryTxt, type PathMessage, type Trajectory } from './trajectory'
 
 export type Connection = 'connecting' | 'connected' | 'retrying' | 'disconnected'
 export type MapSource = { topic: string; kind: 'cloud'; heights: HeightLimits } | { topic: string; kind: 'path' }
-type Settings = { url: string; enabled: boolean; sources: MapSource[]; limit: PointLimit }
+type Settings = { url: string; enabled: boolean; sources: MapSource[]; limit: number }
 export type CloudWorkerRequest =
   | ({ type: 'configure' } & Settings)
   | { type: 'export-cloud'; topic?: string; url: string }

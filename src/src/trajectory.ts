@@ -1,12 +1,14 @@
 import type { RosHeader } from './pointCloud'
 
+type Orientation = { x: number; y: number; z: number; w: number }
+
 export type PathMessage = {
   header?: RosHeader
   poses: {
     header?: RosHeader
     pose?: {
       position?: { x: number; y: number; z: number }
-      orientation?: { x: number; y: number; z: number; w: number }
+      orientation?: Orientation
     }
   }[]
 }
@@ -15,6 +17,7 @@ export type Trajectory = {
   frame: string
   poseCount: number
   positions: Float32Array<ArrayBuffer>
+  latestOrientation: [number, number, number, number] | null
 }
 
 export type TrajectoryStyle = { color: string; width: number }
@@ -25,8 +28,10 @@ export function decodeTrajectory(message: PathMessage): Trajectory {
   const frame = message.header?.frame_id || message.poses[0]?.header?.frame_id || '—'
   const positions = new Float32Array(message.poses.length * 3)
   let count = 0
+  let orientation: Orientation | undefined
   for (const entry of message.poses) {
-    const position = entry.pose?.position
+    const pose = entry.pose
+    const position = pose?.position
     if (!position || (entry.header?.frame_id && entry.header.frame_id !== frame)) continue
     const x = Math.fround(position.x)
     const y = Math.fround(position.y)
@@ -35,8 +40,18 @@ export function decodeTrajectory(message: PathMessage): Trajectory {
     positions[count++] = x
     positions[count++] = y
     positions[count++] = z
+    orientation = pose.orientation
   }
-  return { frame, poseCount: message.poses.length, positions: positions.subarray(0, count) }
+  let latestOrientation: Trajectory['latestOrientation'] = null
+  if (orientation) {
+    const { x, y, z, w } = orientation
+    const components = [x, y, z, w]
+    const length = Math.hypot(...components)
+    if (length > 0 && Number.isFinite(length) && components.every(Number.isFinite)) {
+      latestOrientation = [x / length, y / length, z / length, w / length]
+    }
+  }
+  return { frame, poseCount: message.poses.length, positions: positions.subarray(0, count), latestOrientation }
 }
 
 export function exportTrajectoryTxt(message: PathMessage, frame: string) {

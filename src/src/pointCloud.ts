@@ -30,8 +30,7 @@ export const pointLimits = [
   100_000, 200_000, 300_000, 400_000, 500_000,
   600_000, 700_000, 800_000, 900_000, 1_000_000,
 ] as const
-export type PointLimit = (typeof pointLimits)[number]
-export const defaultPointLimit: PointLimit = 500_000
+export const defaultPointLimit = 500_000
 
 export function decodePointCloud(message: PointCloud2, receivedAt = Date.now()): PointCloud {
   const { width, height, point_step, row_step } = message

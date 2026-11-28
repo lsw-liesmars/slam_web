@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RenderCloud } from './cloudRenderData'
 import type { CloudWorkerEvent, CloudWorkerRequest, Connection, MapSource } from './cloudWorker'
-import type { PointLimit } from './pointCloud'
 import type { Trajectory } from './trajectory'
 
 type Stream = {
@@ -26,7 +25,7 @@ function downloadFile(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function useCloudStream(url: string, sources: MapSource[], enabled: boolean, limit: PointLimit) {
+export function useCloudStream(url: string, sources: MapSource[], enabled: boolean, limit: number) {
   const [stream, setStream] = useState(initialStream)
   const currentWorker = useRef<Worker | null>(null)
   const currentUrl = useRef(url)
