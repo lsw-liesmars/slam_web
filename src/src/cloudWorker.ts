@@ -6,11 +6,12 @@ import { decodePointCloud, type PointLimit } from './pointCloud'
 import { decodeTrajectory, type Trajectory } from './trajectory'
 
 export type Connection = 'connecting' | 'connected' | 'retrying' | 'disconnected'
-export type CloudSource = { topic: string; pathTopic: string; mode: 'scans' | 'snapshot' }
+export type CloudSource = { topic: string; pathTopic?: string; mode: 'scans' | 'snapshot' }
 type ViewSettings = { limit: PointLimit; heights: HeightLimits }
 type Selection = { id: number; url: string; source: CloudSource; enabled: boolean }
 export type CloudWorkerRequest =
   | ({ type: 'select'; settings: ViewSettings } & Selection)
+  | { type: 'clear' }
   | { type: 'settings'; id: number; settings: ViewSettings }
   | { type: 'export'; id: number }
 type Event =
@@ -81,6 +82,7 @@ function select(selection: Selection, settings: ViewSettings) {
           [source.topic, 'sensor_msgs/PointCloud2', source.mode === 'scans' ? 0 : 150],
           [source.pathTopic, 'nav_msgs/Path', 150],
         ] as const) {
+          if (!topic) continue
           connection.send(JSON.stringify({
             op: 'subscribe',
             id: 'mrdr:' + topic,
@@ -160,7 +162,10 @@ function select(selection: Selection, settings: ViewSettings) {
 
 worker.onmessage = ({ data }: MessageEvent<CloudWorkerRequest>) => {
   if (data.type === 'select') select(data, data.settings)
-  else if (data.id === activeId) {
+  else if (data.type === 'clear') {
+    stop()
+    activeId = 0
+  } else if (data.id === activeId) {
     if (data.type === 'settings') update(data.settings)
     else exportPcd()
   }

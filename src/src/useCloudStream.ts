@@ -23,9 +23,11 @@ function savePcd(blob: Blob, topic: string) {
 }
 
 export function useCloudStream(
-  url: string, source: CloudSource, enabled: boolean, limit: PointLimit, heights: HeightLimits,
+  url: string, source: CloudSource | null, enabled: boolean, limit: PointLimit, heights: HeightLimits,
 ) {
-  const [stream, setStream] = useState<Stream>(initialStream)
+  const selectionKey = JSON.stringify([url, source?.topic, enabled])
+  const startingConnection = source && enabled ? 'connecting' : 'disconnected'
+  const [stream, setStream] = useState<Stream & { selectionKey?: string }>(initialStream)
   const currentWorker = useRef<Worker | null>(null)
   const active = useRef({ id: 0, topic: '' })
   const settings = useRef({ limit, heights })
@@ -70,16 +72,17 @@ export function useCloudStream(
   }, [limit, heights])
 
   useEffect(() => {
-    active.current = { id: active.current.id + 1, topic: source.topic }
-    setStream(enabled ? initialStream : { ...initialStream, connection: 'disconnected' })
-    currentWorker.current?.postMessage({
+    active.current = { id: active.current.id + 1, topic: source?.topic ?? '' }
+    setStream({ ...initialStream, connection: startingConnection, selectionKey })
+    currentWorker.current?.postMessage(source ? {
       type: 'select', id: active.current.id, url, source, enabled, settings: settings.current,
-    } satisfies CloudWorkerRequest)
-  }, [url, source, enabled])
+    } satisfies CloudWorkerRequest : { type: 'clear' } satisfies CloudWorkerRequest)
+  }, [url, source, enabled, selectionKey, startingConnection])
 
   function exportCloud() {
     currentWorker.current?.postMessage({ type: 'export', id: active.current.id } satisfies CloudWorkerRequest)
   }
 
-  return { ...stream, exportCloud }
+  const selectedStream = stream.selectionKey === selectionKey ? stream : { ...initialStream, connection: startingConnection }
+  return { ...selectedStream, exportCloud }
 }

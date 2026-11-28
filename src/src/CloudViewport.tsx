@@ -11,6 +11,8 @@ type ViewportProps = {
   cloud: RenderCloud | null
   trajectory: Trajectory | null
   heightLimits: HeightLimits
+  solidColor: string | null
+  bev: boolean
   pointSize: number
   gridVisible: boolean
   fitRequest: number
@@ -23,6 +25,7 @@ type Scene = {
   pathEnd: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
   grid: THREE.GridHelper
   fit: () => void
+  setBev: (enabled: boolean) => void
   render: () => void
 }
 
@@ -30,7 +33,7 @@ const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 const heightFormatter = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 8 })
 
 export function CloudViewport({
-  cloud, trajectory, heightLimits, pointSize, gridVisible, fitRequest, waitingText,
+  cloud, trajectory, heightLimits, solidColor, bev, pointSize, gridVisible, fitRequest, waitingText,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
@@ -56,11 +59,18 @@ export function CloudViewport({
 
     const world = new THREE.Scene()
     world.background = new THREE.Color('#090f19')
-    const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 5000)
-    camera.up.set(0, 0, 1)
-    camera.position.copy(viewDirection).multiplyScalar(80)
+    const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 5000)
+    perspective.up.set(0, 0, 1)
+    perspective.position.copy(viewDirection).multiplyScalar(80)
+    const overhead = new THREE.OrthographicCamera(-25, 25, 25, -25, 0.1, 5000)
+    overhead.up.set(0, 1, 0)
+    overhead.position.set(0, 0, 80)
 
-    const controls = new OrbitControls(camera, renderer.domElement)
+    let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = perspective
+    let controls = new OrbitControls(camera, renderer.domElement)
+    let aspect = 1
+    let moved = false
+    const markMoved = () => { moved = true }
     const points = new THREE.Points(
       new THREE.BufferGeometry(),
       new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, vertexColors: true }),
@@ -92,35 +102,84 @@ export function CloudViewport({
         renderer.render(world, camera)
       })
     }
+    const setOverheadWidth = () => {
+      overhead.left = -overhead.top * aspect
+      overhead.right = overhead.top * aspect
+    }
+
     const fit = () => {
-      let bounds = points.geometry.boundingSphere?.clone()
-      const pathBounds = (path.visible ? path : pathEnd).geometry.boundingSphere
-      if (pathEnd.visible && pathBounds) bounds = bounds ? bounds.union(pathBounds) : pathBounds
-      const radius = Math.max(bounds?.radius ?? 25, 0.5)
-      const verticalAngle = THREE.MathUtils.degToRad(camera.fov * 0.5)
-      const halfAngle = Math.min(verticalAngle, Math.atan(Math.tan(verticalAngle) * camera.aspect))
-      const distance = radius * 1.12 / Math.sin(halfAngle)
-      controls.target.copy(bounds?.center ?? new THREE.Vector3())
-      camera.position.copy(controls.target).addScaledVector(viewDirection, distance)
-      camera.near = Math.max(distance / 10_000, 0.001)
-      camera.far = Math.max(distance * 50, 500)
-      controls.maxDistance = camera.far * 0.5
+      moved = false
+      const pathGeometry = path.visible ? path.geometry : pathEnd.visible ? pathEnd.geometry : null
+      if (camera === overhead) {
+        const bounds = points.geometry.boundingBox?.clone() ?? new THREE.Box3()
+        if (pathGeometry?.boundingBox) bounds.union(pathGeometry.boundingBox)
+        if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-25, -25, 0), new THREE.Vector3(25, 25, 0))
+        const size = bounds.getSize(new THREE.Vector3())
+        overhead.top = Math.max(size.y, size.x / aspect, 1) * 0.57
+        overhead.bottom = -overhead.top
+        setOverheadWidth()
+        overhead.zoom = 1
+        const altitude = Math.max(size.x, size.y, size.z, 1) * 1.5
+        bounds.getCenter(controls.target)
+        overhead.position.copy(controls.target)
+        overhead.position.z += altitude
+        overhead.near = Math.max(altitude / 10_000, 0.001)
+        overhead.far = altitude * 3
+      } else {
+        let bounds = points.geometry.boundingSphere?.clone()
+        if (pathGeometry?.boundingSphere) {
+          bounds = bounds ? bounds.union(pathGeometry.boundingSphere) : pathGeometry.boundingSphere
+        }
+        const radius = Math.max(bounds?.radius ?? 25, 0.5)
+        const verticalAngle = THREE.MathUtils.degToRad(perspective.fov * 0.5)
+        const halfAngle = Math.min(verticalAngle, Math.atan(Math.tan(verticalAngle) * aspect))
+        const distance = radius * 1.12 / Math.sin(halfAngle)
+        controls.target.copy(bounds?.center ?? new THREE.Vector3())
+        perspective.position.copy(controls.target).addScaledVector(viewDirection, distance)
+        perspective.near = Math.max(distance / 10_000, 0.001)
+        perspective.far = Math.max(distance * 50, 500)
+        controls.maxDistance = perspective.far * 0.5
+      }
       camera.updateProjectionMatrix()
       controls.update()
       render()
+    }
+
+    const setBev = (enabled: boolean) => {
+      const next = enabled ? overhead : perspective
+      if (camera === next) return
+      controls.dispose()
+      camera = next
+      controls = new OrbitControls(camera, renderer.domElement)
+      controls.enableRotate = !enabled
+      if (enabled) {
+        controls.mouseButtons.LEFT = THREE.MOUSE.PAN
+        controls.touches.ONE = THREE.TOUCH.PAN
+        controls.minZoom = 0.02
+        controls.maxZoom = 100
+      }
+      renderer.domElement.setAttribute('aria-label', enabled ? '可平移和缩放的 BEV 点云与轨迹' : '可旋转、平移和缩放的三维点云与轨迹')
+      controls.addEventListener('change', render)
+      controls.addEventListener('start', markMoved)
+      fit()
     }
 
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element
       if (!width || !height) return
       renderer.setSize(width, height)
-      camera.aspect = width / height
-      camera.updateProjectionMatrix()
-      render()
+      aspect = width / height
+      perspective.aspect = aspect
+      perspective.updateProjectionMatrix()
+      setOverheadWidth()
+      overhead.updateProjectionMatrix()
+      if (!moved && (points.geometry.boundingSphere || pathEnd.visible)) fit()
+      else render()
     }
 
-    scene.current = { points, path, pathEnd, grid, fit, render }
+    scene.current = { points, path, pathEnd, grid, fit, setBev, render }
     controls.addEventListener('change', render)
+    controls.addEventListener('start', markMoved)
     controls.update()
     const observer = new ResizeObserver(resize)
     observer.observe(element)
@@ -139,6 +198,7 @@ export function CloudViewport({
       pathEnd.material.dispose()
       grid.dispose()
       renderer.dispose()
+      renderer.forceContextLoss()
       renderer.domElement.remove()
     }
   }, [])
@@ -150,7 +210,10 @@ export function CloudViewport({
     if (cloud?.bounds) {
       geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3))
       geometry.setAttribute('color', new THREE.BufferAttribute(cloud.colors, 3))
-      geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...cloud.bounds.center), cloud.bounds.radius)
+      const center = new THREE.Vector3(...cloud.bounds.center)
+      const halfSize = new THREE.Vector3(...cloud.bounds.halfSize)
+      geometry.boundingSphere = new THREE.Sphere(center, cloud.bounds.radius)
+      geometry.boundingBox = new THREE.Box3(center.clone().sub(halfSize), center.clone().add(halfSize))
     }
     viewport.points.geometry.dispose()
     viewport.points.geometry = geometry
@@ -178,6 +241,7 @@ export function CloudViewport({
       if (positions.length >= 6) geometry.setPositions(positions)
       endpoint.setAttribute('position', new THREE.BufferAttribute(positions.slice(-3), 3))
       endpoint.computeBoundingSphere()
+      endpoint.computeBoundingBox()
     }
     viewport.path.geometry.dispose()
     viewport.path.geometry = geometry
@@ -202,10 +266,21 @@ export function CloudViewport({
   useEffect(() => {
     const viewport = scene.current
     if (!viewport) return
-    viewport.points.material.size = pointSize
+    const material = viewport.points.material
+    material.size = pointSize
+    const vertexColors = solidColor === null
+    if (material.vertexColors !== vertexColors) {
+      material.vertexColors = vertexColors
+      material.needsUpdate = true
+    }
+    material.color.set(solidColor ?? '#ffffff')
     viewport.grid.visible = gridVisible
     viewport.render()
-  }, [pointSize, gridVisible])
+  }, [pointSize, gridVisible, solidColor])
+
+  useEffect(() => {
+    scene.current?.setBev(bev)
+  }, [bev])
 
   useEffect(() => {
     if (fitRequest) scene.current?.fit()
@@ -221,7 +296,7 @@ export function CloudViewport({
           {placeholder}
         </div>
       )}
-      {!error && (
+      {!error && solidColor === null && (
         <aside className="height-legend" aria-label="Z 高度色带">
           <div className="height-legend-heading">Z 高度 <span>m</span></div>
           <div className="height-ramp" style={{ background: `linear-gradient(90deg, ${heightPalette.join(', ')})` }} />
@@ -232,9 +307,9 @@ export function CloudViewport({
         </aside>
       )}
       <div className="viewport-axes" aria-label="坐标轴标记">
-        <span>X</span><span>Y</span><span>Z ↑</span>
+        {bev ? <><span>X →</span><span>Y ↑</span></> : <><span>X</span><span>Y</span><span>Z ↑</span></>}
       </div>
-      <p className="viewport-hint">左键旋转 · 右键平移 · 滚轮缩放</p>
+      <p className="viewport-hint">{bev ? '左键平移 · 滚轮缩放' : '左键旋转 · 右键平移 · 滚轮缩放'}</p>
     </div>
   )
 }

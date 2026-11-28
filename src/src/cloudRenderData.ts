@@ -3,7 +3,11 @@ import type { DisplayCloud } from './cloudBuffer'
 
 export type RenderCloud = DisplayCloud & {
   colors: Float32Array<ArrayBuffer>
-  bounds: { center: [number, number, number]; radius: number } | null
+  bounds: {
+    center: [number, number, number]
+    halfSize: [number, number, number]
+    radius: number
+  } | null
 }
 
 export const heightPalette = ['#564ff0', '#278fe8', '#28d1af', '#efe15e', '#f48546', '#f04c58']
@@ -50,5 +54,6 @@ export function prepareCloud(cloud: DisplayCloud, heightLimits: HeightLimits): R
     const z = positions[offset + 2] - cz
     maxDistanceSquared = Math.max(maxDistanceSquared, x * x + y * y + z * z)
   }
-  return { ...cloud, colors, bounds: { center, radius: Math.sqrt(maxDistanceSquared) } }
+  const halfSize: [number, number, number] = [(maxX - minX) / 2, (maxY - minY) / 2, (maxZ - minZ) / 2]
+  return { ...cloud, colors, bounds: { center, halfSize, radius: Math.sqrt(maxDistanceSquared) } }
 }

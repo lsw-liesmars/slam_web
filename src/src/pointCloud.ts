@@ -26,7 +26,10 @@ const byteArray = Uint8Array as typeof Uint8Array & {
   fromBase64?: (data: string) => Uint8Array<ArrayBuffer>
 }
 
-export const pointLimits = [50_000, 100_000, 200_000] as const
+export const pointLimits = [
+  100_000, 200_000, 300_000, 400_000, 500_000,
+  600_000, 700_000, 800_000, 900_000, 1_000_000,
+] as const
 export type PointLimit = (typeof pointLimits)[number]
 export const defaultPointLimit: PointLimit = 100_000
 
