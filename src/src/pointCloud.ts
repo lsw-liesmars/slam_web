@@ -1,14 +1,18 @@
+export type PointPositions = Float32Array<ArrayBuffer> | Float64Array<ArrayBuffer>
+
 export type PointCloud = {
-  positions: Float32Array
+  positions: PointPositions
   sourcePoints: number
   frame: string
   stamp: string
   receivedAt: number
 }
 
+export type RosHeader = { frame_id?: string; stamp?: { secs: number; nsecs: number } }
+
 type PointField = { name: string; offset: number; datatype: number; count: number }
-type PointCloud2 = {
-  header?: { frame_id?: string; stamp?: { secs: number; nsecs: number } }
+export type PointCloud2 = {
+  header?: RosHeader
   width: number
   height: number
   fields: PointField[]
@@ -18,9 +22,15 @@ type PointCloud2 = {
   data: string | number[]
 }
 
-const MAX_RENDERED_POINTS = 200_000
+const byteArray = Uint8Array as typeof Uint8Array & {
+  fromBase64?: (data: string) => Uint8Array<ArrayBuffer>
+}
 
-export function decodePointCloud(message: PointCloud2): PointCloud {
+export const pointLimits = [50_000, 100_000, 200_000] as const
+export type PointLimit = (typeof pointLimits)[number]
+export const defaultPointLimit: PointLimit = 100_000
+
+export function decodePointCloud(message: PointCloud2, receivedAt = Date.now()): PointCloud {
   const { width, height, point_step, row_step } = message
   const sourcePoints = width * height
   if (![width, height, point_step, row_step, sourcePoints, row_step * height]
@@ -36,7 +46,7 @@ export function decodePointCloud(message: PointCloud2): PointCloud {
     stamp: stamp && (stamp.secs || stamp.nsecs)
       ? `${stamp.secs}.${String(stamp.nsecs).padStart(9, '0')}`
       : '—',
-    receivedAt: Date.now(),
+    receivedAt,
   }
   if (sourcePoints === 0) return cloud
 
@@ -51,7 +61,9 @@ export function decodePointCloud(message: PointCloud2): PointCloud {
   })
 
   let bytes: Uint8Array<ArrayBuffer>
-  if (typeof message.data === 'string') {
+  if (typeof message.data === 'string' && byteArray.fromBase64) {
+    bytes = byteArray.fromBase64(message.data)
+  } else if (typeof message.data === 'string') {
     const binary = atob(message.data)
     bytes = new Uint8Array(binary.length)
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
@@ -62,26 +74,29 @@ export function decodePointCloud(message: PointCloud2): PointCloud {
   }
   if (bytes.byteLength < row_step * height) throw new Error('PointCloud2 点数据不完整')
 
-  const view = new DataView(bytes.buffer)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const littleEndian = !message.is_bigendian
   const read = ({ offset, bytes }: (typeof coordinates)[number], start: number) => bytes === 4
     ? view.getFloat32(start + offset, littleEndian)
     : view.getFloat64(start + offset, littleEndian)
   const [xField, yField, zField] = coordinates
-  const sampleCount = Math.min(sourcePoints, MAX_RENDERED_POINTS)
-  const positions = new Float32Array(sampleCount * 3)
+  const positions = coordinates.some((field) => field.bytes === 8)
+    ? new Float64Array(sourcePoints * 3)
+    : new Float32Array(sourcePoints * 3)
   let count = 0
 
-  for (let sample = 0; sample < sampleCount; sample++) {
-    const index = Math.floor(sample * (sourcePoints / sampleCount))
-    const offset = Math.floor(index / width) * row_step + (index % width) * point_step
-    const x = Math.fround(read(xField, offset))
-    const y = Math.fround(read(yField, offset))
-    const z = Math.fround(read(zField, offset))
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
-    positions[count++] = x
-    positions[count++] = y
-    positions[count++] = z
+  for (let row = 0; row < height; row++) {
+    const rowStart = row * row_step
+    for (let column = 0; column < width; column++) {
+      const offset = rowStart + column * point_step
+      const x = read(xField, offset)
+      const y = read(yField, offset)
+      const z = read(zField, offset)
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+      positions[count++] = x
+      positions[count++] = y
+      positions[count++] = z
+    }
   }
 
   return { ...cloud, positions: positions.subarray(0, count) }
