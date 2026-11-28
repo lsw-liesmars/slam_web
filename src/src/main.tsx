@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MapPanel } from './MapPanel'
+import { MapPanel, type MapSize } from './MapPanel'
 import { firstTopic, topicPattern, useRosTopics } from './rosTopics'
 import './styles.css'
 
@@ -24,10 +24,12 @@ function readDefaultTopic() {
   return firstTopic
 }
 
+type MapLayout = { id: number; topic: string; size?: MapSize }
+
 function App() {
   const [defaultDraft, setDefaultDraft] = useState(readDefaultTopic)
   const [defaultStatus, setDefaultStatus] = useState('')
-  const [maps, setMaps] = useState(() => [{ id: 0, topic: defaultDraft }])
+  const [maps, setMaps] = useState<MapLayout[]>(() => [{ id: 0, topic: defaultDraft }])
   const nextId = useRef(1)
   const connectionDialog = useRef<HTMLDialogElement>(null)
   const [urlInput, setUrlInput] = useState(defaultUrl)
@@ -40,7 +42,10 @@ function App() {
 
   function addMap() {
     const id = nextId.current++
-    setMaps((current) => [...current, { id, topic: '' }])
+    setMaps((current) => [
+      ...current.map((map) => map.size?.width === undefined ? map : { ...map, size: { height: map.size.height } }),
+      { id, topic: '' },
+    ])
   }
 
   function addTopic(topic: string) {
@@ -49,6 +54,10 @@ function App() {
 
   function setMapTopic(id: number, topic: string) {
     setMaps((current) => current.map((map) => map.id === id ? { ...map, topic } : map))
+  }
+
+  function setMapSize(id: number, size: MapSize | undefined) {
+    setMaps((current) => current.map((map) => map.id === id ? { ...map, size } : map))
   }
 
   function applyDefault(event: React.FormEvent) {
@@ -92,9 +101,10 @@ function App() {
         </aside>
 
         <main className="workspace" aria-label="地图工作区">
-          {maps.map(({ id, topic }) => (
+          {maps.map(({ id, topic, size }) => (
             <MapPanel key={id} topic={topic} topics={choices} isPath={pathTopics.includes(topic)}
-              url={url} enabled={enabled} onChangeTopic={(next) => setMapTopic(id, next)} onAddTopic={addTopic}
+              url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
+              onChangeTopic={(next) => setMapTopic(id, next)} onAddTopic={addTopic}
               onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
           ))}
         </main>

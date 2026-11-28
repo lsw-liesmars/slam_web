@@ -7,37 +7,43 @@ import { defaultTrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
 import { useCloudStream } from './useCloudStream'
 
+export type MapSize = { width?: number; height?: number }
+
 type MapPanelProps = {
   topic: string
   isPath: boolean
   topics: string[]
   url: string
   enabled: boolean
+  size: MapSize | undefined
+  onResize: (size: MapSize | undefined) => void
   onChangeTopic: (topic: string) => void
   onAddTopic: (topic: string) => void
   onRemove: () => void
 }
 
 type Size = { width: number; height: number }
-type Drag = Size & { x: number; y: number; pointer: number }
+type Drag = Size & { x: number; y: number; pointer: number; initialSize: MapSize | undefined }
 
 const number = new Intl.NumberFormat('zh-CN')
+const defaultPointSize = 1
 const minPointSize = 1
 const maxPointSize = 5
 const manualOption = '__manual__'
 
-export function MapPanel({ topic, topics, isPath, url, enabled, onChangeTopic, onAddTopic, onRemove }: MapPanelProps) {
+export function MapPanel({
+  topic, topics, isPath, url, enabled, size, onResize, onChangeTopic, onAddTopic, onRemove,
+}: MapPanelProps) {
   const [manualTopic, setManualTopic] = useState('')
   const [pointLimit, setPointLimit] = useState<PointLimit>(defaultPointLimit)
-  const [pointSize, setPointSize] = useState(2)
-  const [sizeText, setSizeText] = useState('2')
+  const [pointSize, setPointSize] = useState(defaultPointSize)
+  const [sizeText, setSizeText] = useState(String(defaultPointSize))
   const [color, setColor] = useState(initialCloudColor)
   const [grid, setGrid] = useState(true)
   const [pathVisible, setPathVisible] = useState(true)
   const [pathStyle, setPathStyle] = useState(defaultTrajectoryStyle)
   const [bev, setBev] = useState(false)
   const [fitRequest, setFitRequest] = useState(0)
-  const [size, setSize] = useState<Size | null>(null)
   const [tick, setTick] = useState(0)
   const panel = useRef<HTMLElement>(null)
   const topicDialog = useRef<HTMLDialogElement>(null)
@@ -88,27 +94,22 @@ export function MapPanel({ topic, topics, isPath, url, enabled, onChangeTopic, o
     topicDialog.current?.close()
   }
 
-  function measureSize(): Size {
-    return {
-      width: panel.current?.getBoundingClientRect().width ?? 410,
-      height: panel.current?.querySelector('.viewport')?.getBoundingClientRect().height ?? 360,
-    }
-  }
-
-  function resizeFrom(start: Size, dx: number, dy: number) {
+  function resizeFrom(start: Size, initialSize: MapSize | undefined, dx: number, dy: number) {
     const maxWidth = panel.current?.parentElement?.clientWidth ?? window.innerWidth
-    if (dx === 0 && dy === 0) return
-    setSize({
-      width: Math.min(maxWidth, Math.max(0, start.width + dx)),
-      height: Math.max(220, start.height + dy),
+    onResize({
+      width: dx === 0 ? initialSize?.width : Math.min(maxWidth, Math.max(0, start.width + dx)),
+      height: dy === 0 ? initialSize?.height : Math.max(220, start.height + dy),
     })
   }
 
-  const style = size ? { '--map-width': `${size.width}px`, '--map-height': `${size.height}px` } as CSSProperties : undefined
+  const style = {
+    '--map-width': size?.width === undefined ? undefined : `${size.width}px`,
+    '--map-height': size?.height === undefined ? undefined : `${size.height}px`,
+  } as CSSProperties
   const topicOptions = topic && !topics.includes(topic) ? [...topics, topic] : topics
 
   return (
-    <section ref={panel} className={size ? 'panel map-card resized' : 'panel map-card'} style={style}
+    <section ref={panel} className={size?.width === undefined ? 'panel map-card' : 'panel map-card resized'} style={style}
       aria-label={topic ? `地图 ${topic}` : '空白地图'}>
       <header className="panel-header">
         <label className="topic-field">
@@ -228,22 +229,29 @@ export function MapPanel({ topic, topics, isPath, url, enabled, onChangeTopic, o
         <button className="resize-handle" type="button" aria-label="调整地图大小"
           title="拖动或按方向键调整地图大小，双击恢复自动布局"
           onPointerDown={(event) => {
-            if (event.button !== 0) return
+            const bounds = panel.current?.getBoundingClientRect()
+            if (event.button !== 0 || !bounds) return
             event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { ...measureSize(), x: event.clientX, y: event.clientY, pointer: event.pointerId }
+            drag.current = {
+              width: bounds.width, height: bounds.height, initialSize: size,
+              x: event.clientX, y: event.clientY, pointer: event.pointerId,
+            }
           }}
           onPointerMove={(event) => {
             const start = drag.current
-            if (start?.pointer === event.pointerId) resizeFrom(start, event.clientX - start.x, event.clientY - start.y)
+            if (start?.pointer === event.pointerId) {
+              resizeFrom(start, start.initialSize, event.clientX - start.x, event.clientY - start.y)
+            }
           }}
           onLostPointerCapture={() => { drag.current = null }}
-          onDoubleClick={() => setSize(null)}
+          onDoubleClick={() => onResize(undefined)}
           onKeyDown={(event) => {
             const dx = event.key === 'ArrowLeft' ? -32 : event.key === 'ArrowRight' ? 32 : 0
             const dy = event.key === 'ArrowUp' ? -32 : event.key === 'ArrowDown' ? 32 : 0
-            if (dx || dy) {
+            const bounds = panel.current?.getBoundingClientRect()
+            if ((dx || dy) && bounds) {
               event.preventDefault()
-              resizeFrom(measureSize(), dx, dy)
+              resizeFrom(bounds, size, dx, dy)
             }
           }}
         />

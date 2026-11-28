@@ -31,6 +31,14 @@ type Scene = {
   render: () => void
 }
 
+type ViewState = {
+  position: THREE.Vector3
+  target: THREE.Vector3
+  maxDistance: number
+  moved: boolean
+}
+
+const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 const heightFormatter = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 8 })
 
@@ -57,8 +65,9 @@ export function CloudViewport({
     }
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
-    renderer.domElement.setAttribute('aria-label', '可旋转、平移和缩放的三维点云与轨迹')
-    element.appendChild(renderer.domElement)
+    const canvas = renderer.domElement
+    canvas.setAttribute('aria-label', '可旋转、平移和缩放的三维点云与轨迹')
+    element.appendChild(canvas)
 
     const world = new THREE.Scene()
     world.background = new THREE.Color('#090f19')
@@ -70,14 +79,15 @@ export function CloudViewport({
     overhead.position.set(0, 0, 80)
 
     let camera: THREE.PerspectiveCamera | THREE.OrthographicCamera = perspective
-    let controls = new OrbitControls(camera, renderer.domElement)
+    let controls = new OrbitControls(camera, canvas)
     let aspect = 1
     let moved = false
-    let freeView: { position: THREE.Vector3; target: THREE.Vector3; maxDistance: number; moved: boolean } | null = null
+    const views = new Map<THREE.Camera, ViewState>()
+    let rotationDrag: { pointerId: number; x: number } | null = null
     const markMoved = () => { moved = true }
     const points = new THREE.Points(
       new THREE.BufferGeometry(),
-      new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, vertexColors: true }),
+      new THREE.PointsMaterial({ sizeAttenuation: false, vertexColors: true }),
     )
     const grid = new THREE.GridHelper(100, 20, '#354a64', '#202c41')
     grid.rotation.x = Math.PI / 2
@@ -106,6 +116,43 @@ export function CloudViewport({
         renderer.render(world, camera)
       })
     }
+    const stopRotation = () => {
+      if (!rotationDrag) return
+      const { pointerId } = rotationDrag
+      rotationDrag = null
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId)
+    }
+
+    const startRotation = (event: PointerEvent) => {
+      if (camera !== overhead || event.button !== 2 || event.buttons !== 2) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      rotationDrag = { pointerId: event.pointerId, x: event.clientX }
+      canvas.setPointerCapture(event.pointerId)
+    }
+
+    const rotateOverhead = (event: PointerEvent) => {
+      if (rotationDrag?.pointerId !== event.pointerId) return
+      if (!(event.buttons & 2)) {
+        stopRotation()
+        return
+      }
+
+      const dx = event.clientX - rotationDrag.x
+      rotationDrag.x = event.clientX
+      if (!dx || !canvas.clientWidth) return
+      const angle = dx * 2 * Math.PI / canvas.clientWidth
+      // Roll around Z while keeping the camera directly above the target.
+      overhead.up.applyAxisAngle(vertical, angle).normalize()
+      overhead.lookAt(controls.target)
+      markMoved()
+      render()
+    }
+
+    const endRotation = (event: PointerEvent) => {
+      if (event.pointerId === rotationDrag?.pointerId) stopRotation()
+    }
+
     const setOverheadWidth = () => {
       overhead.left = -overhead.top * aspect
       overhead.right = overhead.top * aspect
@@ -119,7 +166,11 @@ export function CloudViewport({
         if (pathGeometry?.boundingBox) bounds.union(pathGeometry.boundingBox)
         if (bounds.isEmpty()) bounds.set(new THREE.Vector3(-25, -25, 0), new THREE.Vector3(25, 25, 0))
         const size = bounds.getSize(new THREE.Vector3())
-        overhead.top = Math.max(size.y, size.x / aspect, 1) * 0.57
+        const x = Math.abs(overhead.up.x)
+        const y = Math.abs(overhead.up.y)
+        const screenWidth = y * size.x + x * size.y
+        const screenHeight = x * size.x + y * size.y
+        overhead.top = Math.max(screenHeight, screenWidth / aspect, 1) * 0.57
         overhead.bottom = -overhead.top
         setOverheadWidth()
         overhead.zoom = 1
@@ -152,17 +203,16 @@ export function CloudViewport({
     const setBev = (enabled: boolean) => {
       const next = enabled ? overhead : perspective
       if (camera === next) return
-      if (enabled) {
-        freeView = {
-          position: perspective.position.clone(),
-          target: controls.target.clone(),
-          maxDistance: controls.maxDistance,
-          moved,
-        }
-      }
+      stopRotation()
+      views.set(camera, {
+        position: camera.position.clone(),
+        target: controls.target.clone(),
+        maxDistance: controls.maxDistance,
+        moved,
+      })
       controls.dispose()
       camera = next
-      controls = new OrbitControls(camera, renderer.domElement)
+      controls = new OrbitControls(camera, canvas)
       controls.enableRotate = !enabled
       if (enabled) {
         controls.mouseButtons.LEFT = THREE.MOUSE.PAN
@@ -170,20 +220,20 @@ export function CloudViewport({
         controls.minZoom = 0.02
         controls.maxZoom = 100
       }
-      renderer.domElement.setAttribute('aria-label', enabled ? '可平移和缩放的 BEV 点云与轨迹' : '可旋转、平移和缩放的三维点云与轨迹')
+      canvas.setAttribute('aria-label', enabled ? '可旋转、平移和缩放的 BEV 点云与轨迹' : '可旋转、平移和缩放的三维点云与轨迹')
       controls.addEventListener('change', render)
       controls.addEventListener('start', markMoved)
-      if (!enabled && freeView) {
-        perspective.position.copy(freeView.position)
-        controls.target.copy(freeView.target)
-        controls.maxDistance = freeView.maxDistance
-        moved = freeView.moved
-        freeView = null
-        controls.update()
-        render()
-      } else {
+      const saved = views.get(camera)
+      if (!saved) {
         fit()
+        return
       }
+      camera.position.copy(saved.position)
+      controls.target.copy(saved.target)
+      controls.maxDistance = saved.maxDistance
+      moved = saved.moved
+      controls.update()
+      render()
     }
 
     const resize = () => {
@@ -205,12 +255,19 @@ export function CloudViewport({
     controls.update()
     const observer = new ResizeObserver(resize)
     observer.observe(element)
+    canvas.addEventListener('pointerdown', startRotation, true)
+    canvas.addEventListener('pointermove', rotateOverhead)
+    canvas.addEventListener('lostpointercapture', endRotation)
     resize()
 
     return () => {
       scene.current = null
       observer.disconnect()
       if (frame !== null) cancelAnimationFrame(frame)
+      stopRotation()
+      canvas.removeEventListener('pointerdown', startRotation, true)
+      canvas.removeEventListener('pointermove', rotateOverhead)
+      canvas.removeEventListener('lostpointercapture', endRotation)
       controls.dispose()
       points.geometry.dispose()
       points.material.dispose()
@@ -221,7 +278,7 @@ export function CloudViewport({
       grid.dispose()
       renderer.dispose()
       renderer.forceContextLoss()
-      renderer.domElement.remove()
+      canvas.remove()
     }
   }, [])
 
@@ -339,9 +396,9 @@ export function CloudViewport({
         </aside>
       )}
       <div className="viewport-axes" aria-label="坐标轴标记">
-        {bev ? <><span>X →</span><span>Y ↑</span></> : <><span>X</span><span>Y</span><span>Z ↑</span></>}
+        {bev ? <span>XY 俯视</span> : <><span>X</span><span>Y</span><span>Z ↑</span></>}
       </div>
-      <p className="viewport-hint">{bev ? '左键平移 · 滚轮缩放' : '左键旋转 · 右键平移 · 滚轮缩放'}</p>
+      <p className="viewport-hint">{bev ? '左键平移 · 右键旋转 · 滚轮缩放' : '左键旋转 · 右键平移 · 滚轮缩放'}</p>
     </div>
   )
 }
