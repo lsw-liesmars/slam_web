@@ -45,7 +45,6 @@ function placeDefaultTopic(rows: TopicRow[], topic: string, kind: TopicKind) {
 }
 
 type MapLayout = { id: number; rows: TopicRow[]; size?: MapSize }
-type Rail = 'left' | 'right'
 type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
 
 function App() {
@@ -60,7 +59,7 @@ function App() {
   const nextId = useRef(1)
   const workspace = useRef<HTMLElement>(null)
   const widthSnapshot = useRef<WidthSnapshot | null>(null)
-  const [collapsed, setCollapsed] = useState({ left: false, right: false })
+  const [leftCollapsed, setLeftCollapsed] = useState(false)
   const connectionDialog = useRef<HTMLDialogElement>(null)
   const [urlInput, setUrlInput] = useState(defaultUrl)
   const [url, setUrl] = useState(defaultUrl)
@@ -72,22 +71,23 @@ function App() {
   const kinds = useMemo(() => ({ ...manualKinds, ...topicKinds }), [manualKinds, topicKinds])
   const [statusText, statusClass] = statuses[connection]
 
-  function toggleRail(side: Rail) {
+  function toggleRail() {
     const element = workspace.current
     if (element && maps.some((map) => map.size?.width !== undefined)) {
-      const boxes = Array.from(element.children, (card) => card.getBoundingClientRect())
+      const boxes = new Map(Array.from(element.querySelectorAll<HTMLElement>('.map-card[data-docked="true"]'),
+        (card) => [Number(card.dataset.mapId), card.getBoundingClientRect()]))
       const rowCounts = new Map<number, number>()
-      for (const { top } of boxes) rowCounts.set(top, (rowCounts.get(top) ?? 0) + 1)
+      for (const { top } of boxes.values()) rowCounts.set(top, (rowCounts.get(top) ?? 0) + 1)
       const gap = Number.parseFloat(getComputedStyle(element).columnGap)
       const cards: WidthSnapshot['cards'] = new Map()
-      maps.forEach((map, index) => {
-        const box = boxes[index]
+      maps.forEach((map) => {
+        const box = boxes.get(map.id)
         if (!box || map.size?.width === undefined) return
         cards.set(map.id, { width: box.width, gap: ((rowCounts.get(box.top) ?? 1) - 1) * gap })
       })
       widthSnapshot.current = { width: element.getBoundingClientRect().width, cards }
     }
-    setCollapsed((current) => ({ ...current, [side]: !current[side] }))
+    setLeftCollapsed((current) => !current)
   }
 
   useLayoutEffect(() => {
@@ -101,7 +101,7 @@ function App() {
       const scaled = card.width * (width - card.gap) / (previous.width - card.gap)
       return { ...map, size: { ...map.size, width: scaled } }
     }))
-  }, [collapsed])
+  }, [leftCollapsed])
 
   function addMap() {
     const id = nextId.current++
@@ -162,54 +162,48 @@ function App() {
 
   return (
     <>
-      <div className="dashboard" data-left-collapsed={collapsed.left} data-right-collapsed={collapsed.right}>
-        <aside className="page-rail left-rail" aria-label="默认地图">
-          <button className="button quiet icon-button rail-toggle" type="button"
-            aria-controls="left-rail-controls" aria-expanded={!collapsed.left}
-            aria-label={collapsed.left ? '展开左侧栏' : '收起左侧栏'}
-            title={collapsed.left ? '展开左侧栏' : '收起左侧栏'} onClick={() => toggleRail('left')}>
-            <span aria-hidden="true">{collapsed.left ? '›' : '‹'}</span>
-          </button>
-          <form id="left-rail-controls" className="default-topic-form" hidden={collapsed.left} onSubmit={applyDefault}>
-            <label htmlFor="default-topic">默认 topic</label>
-            <input id="default-topic" className="compact-control" type="text" required pattern={topicPattern}
-              value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
-              onChange={(event) => { setDefaultDraft(event.currentTarget.value); setDefaultStatus('') }} />
-            <label htmlFor="default-frame">默认坐标系</label>
-            <input id="default-frame" className="compact-control" type="text" required
-              value={frameDraft} title={frameDraft} autoComplete="off" spellCheck={false}
-              onChange={(event) => { setFrameDraft(event.currentTarget.value); setDefaultStatus('') }} />
-            <button className="button quiet" type="submit">应用</button>
-            {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
-          </form>
+      <div className="dashboard" data-left-collapsed={leftCollapsed}>
+        <aside className="left-rail" aria-label="地图与 ROS 设置">
+          <div className="rail-heading">
+            <button id="left-rail-connection" className={`connection-badge ${statusClass}`} type="button" title="连接设置"
+              hidden={leftCollapsed} onClick={() => connectionDialog.current?.showModal()}>
+              <span aria-hidden="true" />{statusText}
+            </button>
+            <button className="button quiet icon-button rail-toggle" type="button"
+              aria-controls="left-rail-connection left-rail-controls" aria-expanded={!leftCollapsed}
+              aria-label={leftCollapsed ? '展开左侧栏' : '收起左侧栏'}
+              title={leftCollapsed ? '展开左侧栏' : '收起左侧栏'} onClick={toggleRail}>
+              <span aria-hidden="true">{leftCollapsed ? '›' : '‹'}</span>
+            </button>
+          </div>
+          <div id="left-rail-controls" className="rail-actions" hidden={leftCollapsed}>
+            <button className="button add-map" type="button" onClick={addMap}>
+              <span aria-hidden="true">+</span> 新增地图
+            </button>
+            <form className="default-topic-form" onSubmit={applyDefault}>
+              <label htmlFor="default-topic">默认 topic</label>
+              <input id="default-topic" className="compact-control" type="text" required pattern={topicPattern}
+                value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
+                onChange={(event) => { setDefaultDraft(event.currentTarget.value); setDefaultStatus('') }} />
+              <label htmlFor="default-frame">默认坐标系</label>
+              <input id="default-frame" className="compact-control" type="text" required
+                value={frameDraft} title={frameDraft} autoComplete="off" spellCheck={false}
+                onChange={(event) => { setFrameDraft(event.currentTarget.value); setDefaultStatus('') }} />
+              <button className="button quiet" type="submit">应用</button>
+              {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
+            </form>
+          </div>
         </aside>
 
         <main className="workspace" ref={workspace} aria-label="地图工作区">
           {maps.map(({ id, rows, size }) => (
-            <MapPanel key={id} rows={rows} topics={choices} topicKinds={kinds} defaultFrame={defaultFrame}
+            <MapPanel key={id} id={id} rows={rows} topics={choices} topicKinds={kinds} defaultFrame={defaultFrame}
               url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
               onChangeRows={(update) => setMapRows(id, update)} onAddTopic={addTopic}
               onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
           ))}
         </main>
 
-        <aside className="page-rail right-rail" aria-label="地图与连接操作">
-          <button className="button quiet icon-button rail-toggle" type="button"
-            aria-controls="right-rail-controls" aria-expanded={!collapsed.right}
-            aria-label={collapsed.right ? '展开右侧栏' : '收起右侧栏'}
-            title={collapsed.right ? '展开右侧栏' : '收起右侧栏'} onClick={() => toggleRail('right')}>
-            <span aria-hidden="true">{collapsed.right ? '‹' : '›'}</span>
-          </button>
-          <div id="right-rail-controls" className="rail-actions" hidden={collapsed.right}>
-            <button className="button add-map" type="button" onClick={addMap}>
-              <span aria-hidden="true">+</span> 新增地图
-            </button>
-            <button className={`connection-badge ${statusClass}`} type="button" title="连接设置"
-              onClick={() => connectionDialog.current?.showModal()}>
-              <span aria-hidden="true" />{statusText}
-            </button>
-          </div>
-        </aside>
       </div>
 
       <dialog className="settings-dialog panel" aria-label="ROS 连接设置" ref={connectionDialog}>

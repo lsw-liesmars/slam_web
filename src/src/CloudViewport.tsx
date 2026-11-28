@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Line2 } from 'three/addons/lines/Line2.js'
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { RenderCloud } from './cloudRenderData'
 import type { Trajectory, TrajectoryStyle } from './trajectory'
 
@@ -26,13 +27,14 @@ type ViewportProps = {
   paths: PathLayer[]
   bev: boolean
   gridVisible: boolean
+  transfer: RefObject<((move: () => void) => void) | null>
   waitingText: string
   children?: React.ReactNode
 }
 
 type Points = THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
 type CloudObject = { points: Points; data: RenderCloud }
-type PoseMarker = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
+type PoseMarker = THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>
 type PathObject = { line: Line2; endpoint: Points; marker: PoseMarker; data: Trajectory | null }
 
 type Scene = {
@@ -52,7 +54,7 @@ const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 
 export function CloudViewport({
-  clouds, paths, bev, gridVisible, waitingText, children,
+  clouds, paths, bev, gridVisible, transfer, waitingText, children,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
@@ -70,13 +72,17 @@ export function CloudViewport({
       return
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
+    let view = window
+    renderer.setPixelRatio(Math.min(view.devicePixelRatio, 1.5))
     const canvas = renderer.domElement
     canvas.setAttribute('aria-label', '可旋转、平移和缩放的三维点云与轨迹')
     element.appendChild(canvas)
 
     const world = new THREE.Scene()
     world.background = new THREE.Color('#090f19')
+    const arrowLight = new THREE.DirectionalLight('#fff6eb', 2.2)
+    arrowLight.position.set(1, -2, 3)
+    world.add(new THREE.AmbientLight('#e2ebff', 1.4), arrowLight)
     const perspective = new THREE.PerspectiveCamera(48, 1, 0.1, 5000)
     perspective.up.set(0, 0, 1)
     perspective.position.copy(viewDirection).multiplyScalar(80)
@@ -101,22 +107,18 @@ export function CloudViewport({
 
     const endpointGeometry = new THREE.BufferGeometry()
     endpointGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0], 3))
-    const markerGeometry = new THREE.BufferGeometry()
-    // The longer, bright tip points along the pose's local +X axis.
-    markerGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
-      1, 0, 0, 0, 0.55, 0, 0, -0.55, 0,
-      -0.65, 0, 0, 0, -0.55, 0, 0, 0.55, 0,
-    ], 3))
-    markerGeometry.setAttribute('color', new THREE.Float32BufferAttribute([
-      1, 1, 1, 1, 1, 1, 1, 1, 1,
-      0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35, 0.35,
-    ], 3))
+    // Rotate the primitives from +Y so the tip follows the pose's local +X axis.
+    const shaft = new THREE.CylinderGeometry(0.13, 0.13, 0.95, 12).rotateZ(-Math.PI / 2).translate(-0.26, 0, 0)
+    const head = new THREE.ConeGeometry(0.39, 0.92, 16).rotateZ(-Math.PI / 2).translate(0.54, 0, 0)
+    const markerGeometry = mergeGeometries([shaft, head])
+    shaft.dispose()
+    head.dispose()
     const projectedPose = new THREE.Vector3()
 
     let frame: number | null = null
     const render = () => {
       if (frame !== null) return
-      frame = requestAnimationFrame(() => {
+      frame = view.requestAnimationFrame(() => {
         frame = null
         camera.updateMatrixWorld()
         const height = Math.max(1, element.clientHeight)
@@ -125,7 +127,7 @@ export function CloudViewport({
           const worldHeight = camera === overhead ? (overhead.top - overhead.bottom) / overhead.zoom
             : 2 * Math.max(perspective.near, -projectedPose.copy(marker.position).applyMatrix4(perspective.matrixWorldInverse).z)
               * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2)) / perspective.zoom
-          marker.scale.setScalar(12 * worldHeight / height)
+          marker.scale.setScalar(16 * worldHeight / height)
         }
         renderer.render(world, camera)
       })
@@ -335,9 +337,7 @@ export function CloudViewport({
           const line = new Line2(new LineGeometry(), new LineMaterial({ depthTest: false, depthWrite: false }))
           const endpoint = new THREE.Points(endpointGeometry,
             new THREE.PointsMaterial({ sizeAttenuation: false, depthTest: false, depthWrite: false }))
-          const marker = new THREE.Mesh(markerGeometry, new THREE.MeshBasicMaterial({
-            side: THREE.DoubleSide, vertexColors: true, depthTest: false, depthWrite: false,
-          }))
+          const marker = new THREE.Mesh(markerGeometry, new THREE.MeshLambertMaterial({ depthTest: false, depthWrite: false }))
           line.renderOrder = 1
           endpoint.renderOrder = 2
           marker.renderOrder = 2
@@ -396,17 +396,35 @@ export function CloudViewport({
     controls.addEventListener('change', render)
     controls.addEventListener('start', markMoved)
     controls.update()
-    const observer = new ResizeObserver(resize)
+    let observer = new view.ResizeObserver(resize)
     observer.observe(element)
     canvas.addEventListener('pointerdown', startRotation, true)
     canvas.addEventListener('pointermove', rotateOverhead)
     canvas.addEventListener('lostpointercapture', endRotation)
     resize()
 
+    transfer.current = (move) => {
+      if (frame !== null) {
+        view.cancelAnimationFrame(frame)
+        frame = null
+      }
+      stopRotation()
+      observer.disconnect()
+      controls.disconnect()
+      move()
+      view = (element.ownerDocument.defaultView as typeof window | null) ?? window
+      controls.connect(canvas)
+      renderer.setPixelRatio(Math.min(view.devicePixelRatio, 1.5))
+      observer = new view.ResizeObserver(resize)
+      observer.observe(element)
+      resize()
+    }
+
     return () => {
       scene.current = null
+      transfer.current = null
       observer.disconnect()
-      if (frame !== null) cancelAnimationFrame(frame)
+      if (frame !== null) view.cancelAnimationFrame(frame)
       stopRotation()
       canvas.removeEventListener('pointerdown', startRotation, true)
       canvas.removeEventListener('pointermove', rotateOverhead)
@@ -421,7 +439,7 @@ export function CloudViewport({
       renderer.forceContextLoss()
       canvas.remove()
     }
-  }, [])
+  }, [transfer])
 
   useEffect(() => {
     scene.current?.updateLayers(clouds, paths)
