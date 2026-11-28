@@ -95,7 +95,6 @@ export function MapPanel({
   rows, topics, topicKinds, defaultFrame, url, enabled, size, onResize, onChangeRows, onAddTopic, onRemove,
 }: MapPanelProps) {
   const [pointLimit, setPointLimit] = useState<PointLimit>(defaultPointLimit)
-  const [cloudVisible, setCloudVisible] = useState(true)
   const [frameOverride, setFrameOverride] = useState<string | null>(null)
   const [grid, setGrid] = useState(true)
   const [bev, setBev] = useState(false)
@@ -139,7 +138,7 @@ export function MapPanel({
       if (cloud) {
         received++
         original += cloud.storedPoints
-        if (matches && cloudVisible) {
+        if (matches) {
           visiblePoints = Math.min(remaining, cloud.positions.length / 3)
           remaining -= visiblePoints
           if (visiblePoints) cloudLayers.push({
@@ -154,7 +153,7 @@ export function MapPanel({
       return { row, topic, kind, cloud, path, matches, visiblePoints }
     })
     return { cloudLayers, pathLayers, metrics, received, original, cloudCount }
-  }, [selections, clouds, paths, pointLimit, cloudVisible, frame])
+  }, [selections, clouds, paths, pointLimit, frame])
 
   useEffect(() => {
     if (!sources.length) return
@@ -319,23 +318,26 @@ export function MapPanel({
             {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
           </select>
         </label>
-        <label className="checkbox">
-          <input type="checkbox" checked={cloudVisible} onChange={(event) => setCloudVisible(event.currentTarget.checked)} />显示点云
-        </label>
-        <label className="frame-control">
-          坐标系
-          <input className="compact-control" type="text" value={frameOverride ?? defaultFrame}
-            placeholder={defaultFrame} autoComplete="off" spellCheck={false}
-            onChange={(event) => setFrameOverride(event.currentTarget.value)}
-            onBlur={(event) => {
-              const value = event.currentTarget.value.trim().replace(/^\/+/, '')
-              setFrameOverride(!value || value === defaultFrame ? null : value)
-            }}
-            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-        </label>
-        <label className="checkbox">
-          <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
-        </label>
+        <div className="viewer-settings">
+          <label className="frame-control">
+            坐标系
+            <input className="compact-control" type="text" value={frameOverride ?? defaultFrame}
+              placeholder={defaultFrame} autoComplete="off" spellCheck={false}
+              onChange={(event) => setFrameOverride(event.currentTarget.value)}
+              onBlur={(event) => {
+                const value = event.currentTarget.value.trim().replace(/^\/+/, '')
+                setFrameOverride(!value || value === defaultFrame ? null : value)
+              }}
+              onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+          </label>
+          <label className="checkbox">
+            <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
+          </label>
+        </div>
+        <button className="button quiet export-clouds" type="button" disabled={!original}
+          title="保存当前地图所有已选点云的原始 XYZ 数据"
+          onClick={() => stream.exportCloud()}>保存原始点云（PCD）</button>
+        {stream.exportError && <p className="error export-error" role="alert">{stream.exportError}</p>}
       </div>
 
       {metrics.length > 0 && (
@@ -374,9 +376,12 @@ export function MapPanel({
                     </>
                   )}
                 </dl>
-                {kind === 'cloud' && (
+                {kind === 'cloud' ? (
                   <button className="button quiet" type="button" disabled={!cloud?.storedPoints}
                     onClick={() => stream.exportCloud(topic)}>保存原始点云（PCD）</button>
+                ) : (
+                  <button className="button quiet" type="button" disabled={!path?.poseCount}
+                    onClick={() => stream.exportTrajectory(topic)}>保存原始轨迹（TXT）</button>
                 )}
                 {stream.errors[topic] && <p className="error" role="alert">{stream.errors[topic]}</p>}
               </TopicDetails>

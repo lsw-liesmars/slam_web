@@ -10,17 +10,18 @@ type Stream = {
   clouds: Record<string, RenderCloud>
   paths: Record<string, Trajectory>
   errors: Record<string, string>
+  exportError?: string
 }
 
 function initialStream(url = ''): Stream {
   return { url, connection: 'connecting', clouds: {}, paths: {}, errors: {} }
 }
 
-function savePcd(blob: Blob, topic: string) {
+function downloadFile(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = topic.replace(/^\/+/, '').replaceAll('/', '_') + '.pcd'
+  link.download = filename
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
@@ -36,7 +37,7 @@ export function useCloudStream(url: string, sources: MapSource[], enabled: boole
     worker.onmessage = ({ data }: MessageEvent<CloudWorkerEvent>) => {
       if (data.url !== currentUrl.current) return
       if (data.type === 'export') {
-        savePcd(data.blob, data.topic)
+        downloadFile(data.blob, data.filename)
         return
       }
       setStream((previous) => {
@@ -59,6 +60,7 @@ export function useCloudStream(url: string, sources: MapSource[], enabled: boole
             return { ...current, paths: { ...current.paths, [data.topic]: data.trajectory }, errors }
           }
           case 'error':
+            if (data.topic === null) return { ...current, exportError: data.error }
             return { ...current, errors: { ...current.errors, [data.topic]: data.error } }
         }
       })
@@ -79,10 +81,17 @@ export function useCloudStream(url: string, sources: MapSource[], enabled: boole
     } satisfies CloudWorkerRequest)
   }, [url, sources, enabled, limit])
 
-  function exportCloud(topic: string) {
-    currentWorker.current?.postMessage({ type: 'export', topic, url } satisfies CloudWorkerRequest)
+  function exportCloud(topic?: string) {
+    if (topic === undefined && stream.exportError) {
+      setStream((current) => ({ ...current, exportError: undefined }))
+    }
+    currentWorker.current?.postMessage({ type: 'export-cloud', topic, url } satisfies CloudWorkerRequest)
+  }
+
+  function exportTrajectory(topic: string) {
+    currentWorker.current?.postMessage({ type: 'export-trajectory', topic, url } satisfies CloudWorkerRequest)
   }
 
   const selected = stream.url === url ? stream : initialStream(url)
-  return { ...selected, connection: enabled ? selected.connection : 'disconnected', exportCloud }
+  return { ...selected, connection: enabled ? selected.connection : 'disconnected', exportCloud, exportTrajectory }
 }

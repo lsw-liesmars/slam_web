@@ -1,12 +1,19 @@
 import type { RosHeader } from './pointCloud'
 
-type PathMessage = {
+export type PathMessage = {
   header?: RosHeader
-  poses: { header?: RosHeader; pose?: { position?: { x: number; y: number; z: number } } }[]
+  poses: {
+    header?: RosHeader
+    pose?: {
+      position?: { x: number; y: number; z: number }
+      orientation?: { x: number; y: number; z: number; w: number }
+    }
+  }[]
 }
 
 export type Trajectory = {
   frame: string
+  poseCount: number
   positions: Float32Array<ArrayBuffer>
 }
 
@@ -29,5 +36,17 @@ export function decodeTrajectory(message: PathMessage): Trajectory {
     positions[count++] = y
     positions[count++] = z
   }
-  return { frame, positions: positions.subarray(0, count) }
+  return { frame, poseCount: message.poses.length, positions: positions.subarray(0, count) }
+}
+
+export function exportTrajectoryTxt(message: PathMessage, frame: string) {
+  const rows = [`# frame_id ${frame}`, '# timestamp x y z qx qy qz qw']
+  for (const { header, pose } of message.poses) {
+    const stamp = header?.stamp
+    const timestamp = stamp ? `${stamp.secs}.${String(stamp.nsecs).padStart(9, '0')}` : 'nan'
+    const { position, orientation } = pose ?? {}
+    const values = [position?.x, position?.y, position?.z, orientation?.x, orientation?.y, orientation?.z, orientation?.w]
+    rows.push([timestamp, ...values.map((value) => Number.isFinite(value) ? value : 'nan')].join(' '))
+  }
+  return new Blob([rows.join('\n'), '\n'], { type: 'text/plain;charset=utf-8' })
 }

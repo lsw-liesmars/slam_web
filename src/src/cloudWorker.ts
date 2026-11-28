@@ -3,29 +3,31 @@
 import { CloudBuffer } from './cloudBuffer'
 import { prepareCloud, type HeightLimits, type RenderCloud } from './cloudRenderData'
 import { decodePointCloud, defaultPointLimit, type PointLimit } from './pointCloud'
-import { decodeTrajectory, type Trajectory } from './trajectory'
+import { decodeTrajectory, exportTrajectoryTxt, type PathMessage, type Trajectory } from './trajectory'
 
 export type Connection = 'connecting' | 'connected' | 'retrying' | 'disconnected'
 export type MapSource = { topic: string; kind: 'cloud'; heights: HeightLimits } | { topic: string; kind: 'path' }
 type Settings = { url: string; enabled: boolean; sources: MapSource[]; limit: PointLimit }
 export type CloudWorkerRequest =
   | ({ type: 'configure' } & Settings)
-  | { type: 'export'; topic: string; url: string }
+  | { type: 'export-cloud'; topic?: string; url: string }
+  | { type: 'export-trajectory'; topic: string; url: string }
 type CloudUpdate = { topic: string; cloud: RenderCloud }
 type Event =
   | { type: 'connection'; connection: Connection }
   | { type: 'clouds'; updates: CloudUpdate[] }
   | { type: 'trajectory'; topic: string; trajectory: Trajectory }
-  | { type: 'export'; topic: string; blob: Blob }
-  | { type: 'error'; topic: string; error: string }
+  | { type: 'export'; filename: string; blob: Blob }
+  | { type: 'error'; topic: string | null; error: string }
 export type CloudWorkerEvent = Event & { url: string }
 
 type CloudDataset = { buffer: CloudBuffer; revision: number }
+type PathDataset = { trajectory: Trajectory; message: PathMessage }
 type Sample = { revision: number; budget: number; heights: HeightLimits }
 
 const worker = self as unknown as DedicatedWorkerGlobalScope
 const clouds = new Map<string, CloudDataset>()
-const paths = new Map<string, Trajectory>()
+const paths = new Map<string, PathDataset>()
 const samples = new Map<string, Sample>()
 const renderInterval = 150
 let settings: Settings = { url: '', enabled: false, sources: [], limit: defaultPointLimit }
@@ -142,7 +144,7 @@ function connect() {
         } else {
           const id = key(topic)
           const trajectory = decodeTrajectory(envelope.msg)
-          paths.set(id, trajectory)
+          paths.set(id, { trajectory, message: envelope.msg })
           sendTrajectory(topic, trajectory)
         }
       } catch (error) {
@@ -192,7 +194,7 @@ function configure(next: Settings) {
     if (!urlChanged && previous.get(topic)?.kind === source.kind) return
     if (socket?.readyState === WebSocket.OPEN) subscribe(socket, source)
     const data = source.kind === 'path' ? paths.get(key(topic)) : undefined
-    if (data) sendTrajectory(topic, data)
+    if (data) sendTrajectory(topic, data.trajectory)
   })
   render()
 
@@ -200,15 +202,38 @@ function configure(next: Settings) {
   else if (!socket && retryTimer === undefined) connect()
 }
 
+function topicFilename(topic: string) {
+  return topic.replace(/^\/+/, '').replaceAll('/', '_')
+}
+
 worker.onmessage = ({ data }: MessageEvent<CloudWorkerRequest>) => {
   if (data.type === 'configure') {
     configure(data)
-  } else if (data.url === settings.url && active.get(data.topic)?.kind === 'cloud') {
-    try {
-      const blob = clouds.get(key(data.topic))?.buffer.exportPcd()
-      if (blob) send({ type: 'export', topic: data.topic, blob })
-    } catch (error) {
-      send({ type: 'error', topic: data.topic, error: error instanceof Error ? error.message : '保存点云失败' })
+    return
+  }
+  if (data.url !== settings.url) return
+
+  const { topic } = data
+  try {
+    if (data.type === 'export-trajectory') {
+      if (active.get(data.topic)?.kind !== 'path') return
+      const path = paths.get(key(data.topic))
+      if (!path?.trajectory.poseCount) return
+      const blob = exportTrajectoryTxt(path.message, path.trajectory.frame)
+      send({ type: 'export', filename: `${topicFilename(data.topic)}.txt`, blob })
+      return
     }
+
+    const buffers: CloudBuffer[] = []
+    for (const source of active.values()) {
+      if (source.kind !== 'cloud' || (topic !== undefined && source.topic !== topic)) continue
+      const buffer = clouds.get(key(source.topic))?.buffer
+      if (buffer) buffers.push(buffer)
+    }
+    const blob = CloudBuffer.exportPcd(buffers)
+    if (blob) send({ type: 'export', filename: topic ? `${topicFilename(topic)}.pcd` : 'all_clouds.pcd', blob })
+  } catch (error) {
+    const label = data.type === 'export-cloud' ? '保存点云失败' : '保存轨迹失败'
+    send({ type: 'error', topic: topic ?? null, error: error instanceof Error ? `${label}：${error.message}` : label })
   }
 }

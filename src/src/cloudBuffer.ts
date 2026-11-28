@@ -99,17 +99,19 @@ export class CloudBuffer {
     return { positions, frame, stamp, receivedAt, storedPoints: this.pointCount, voxelSize }
   }
 
-  exportPcd() {
-    if (!this.pointCount) return null
-    const bytes = this.chunks.some((chunk) => chunk instanceof Float64Array) ? 8 : 4
+  static exportPcd(buffers: CloudBuffer[]) {
+    const pointCount = buffers.reduce((count, buffer) => count + buffer.storedPoints, 0)
+    if (!pointCount) return null
+    const chunks = buffers.flatMap((buffer) => buffer.chunks)
+    const bytes = chunks.some((chunk) => chunk instanceof Float64Array) ? 8 : 4
     const header = [
       'VERSION .7', 'FIELDS x y z', `SIZE ${bytes} ${bytes} ${bytes}`, 'TYPE F F F',
-      'COUNT 1 1 1', `WIDTH ${this.pointCount}`, 'HEIGHT 1', 'VIEWPOINT 0 0 0 1 0 0 0',
-      `POINTS ${this.pointCount}`, 'DATA binary', '',
+      'COUNT 1 1 1', `WIDTH ${pointCount}`, 'HEIGHT 1', 'VIEWPOINT 0 0 0 1 0 0 0',
+      `POINTS ${pointCount}`, 'DATA binary', '',
     ].join('\n')
-    const chunks = this.chunks.map((chunk) =>
+    const binary = chunks.map((chunk) =>
       bytes === 8 && chunk instanceof Float32Array ? Float64Array.from(chunk) : chunk)
-    return new Blob([header, ...chunks], { type: 'application/octet-stream' })
+    return new Blob([header, ...binary], { type: 'application/octet-stream' })
   }
 
   private voxelSample(limit: number) {
