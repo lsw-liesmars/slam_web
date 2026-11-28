@@ -1,20 +1,26 @@
 import { useEffect, useState } from 'react'
 import type { CloudSource, Connection } from './cloudWorker'
 
-export const defaultTopic = '/aft_pgo_map_0'
+export const firstTopic = '/aft_pgo_path_0'
+export const topicPattern = '/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*'
 const fastLioTopic = '/cloud_registered'
-const knownTopics = [defaultTopic, fastLioTopic]
+const knownTopics = ['/aft_pgo_map_0', firstTopic, fastLioTopic, '/path']
 
-export function cloudSource(topic: string): CloudSource | null {
+export function cloudSource(topic: string, isPath: boolean): CloudSource | null {
   if (!topic) return null
-  if (topic === fastLioTopic) return { topic, pathTopic: '/path', mode: 'scans' }
-  const pgo = topic.match(/^(.*\/aft_pgo)_map(_\d+)?$/)
-  const pathTopic = pgo ? pgo[1] + '_path' + (pgo[2] ?? '') : undefined
-  return { topic, pathTopic, mode: 'snapshot' }
+  if (topic === fastLioTopic || topic === '/path') {
+    return { topic: fastLioTopic, pathTopic: '/path', mode: 'scans' }
+  }
+  const pgo = topic.match(/^(.*\/aft_pgo)_(?:map|path)(_\d+)?$/)
+  if (pgo) {
+    const suffix = pgo[2] ?? ''
+    return { topic: pgo[1] + '_map' + suffix, pathTopic: pgo[1] + '_path' + suffix, mode: 'snapshot' }
+  }
+  return { ...(isPath ? { pathTopic: topic } : { topic }), mode: 'snapshot' }
 }
 
 export function useRosTopics(url: string, enabled: boolean) {
-  const [topics, setTopics] = useState(knownTopics)
+  const [discovered, setDiscovered] = useState({ url, names: knownTopics, paths: [] as string[] })
   const [connection, setConnection] = useState<Connection>(enabled ? 'connecting' : 'disconnected')
   const [discoveryError, setDiscoveryError] = useState('')
 
@@ -32,7 +38,7 @@ export function useRosTopics(url: string, enabled: boolean) {
     let replyTimer: ReturnType<typeof setTimeout> | undefined
     const service = '/rosapi/topics'
     const failure = '无法读取 ROS topic 列表。可以选择已知话题或手动输入。'
-    setTopics(knownTopics)
+    setDiscovered((current) => current.url === url ? current : { url, names: knownTopics, paths: [] })
     setConnection('connecting')
 
     function connect() {
@@ -81,9 +87,14 @@ export function useRosTopics(url: string, enabled: boolean) {
           }
           const pointTopics = names.filter((name, index): name is string =>
             typeof name === 'string' && types[index] === 'sensor_msgs/PointCloud2')
-          setTopics((previous) => {
-            const next = [...new Set([...knownTopics, ...pointTopics.sort()])]
-            return previous.length === next.length && previous.every((name, i) => name === next[i]) ? previous : next
+          const paths = names.filter((name, index): name is string =>
+            typeof name === 'string' && types[index] === 'nav_msgs/Path').sort()
+          const topics = [...new Set([...knownTopics, ...[...pointTopics, ...paths].sort()])]
+          setDiscovered((current) => {
+            const knownPaths = [...new Set([...current.paths, ...paths])]
+            if (current.paths.length === knownPaths.length && current.names.length === topics.length
+              && current.names.every((name, i) => name === topics[i])) return current
+            return { url, names: topics, paths: knownPaths }
           })
           setDiscoveryError('')
         } catch {
@@ -112,5 +123,5 @@ export function useRosTopics(url: string, enabled: boolean) {
     }
   }, [url, enabled])
 
-  return { topics, connection, discoveryError }
+  return { topics: discovered.names, pathTopics: discovered.paths, connection, discoveryError }
 }

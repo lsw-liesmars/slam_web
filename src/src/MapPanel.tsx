@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { CloudColorPicker, initialCloudColor } from './CloudColorPicker'
 import { CloudViewport } from './CloudViewport'
 import { defaultPointLimit, pointLimits, type PointLimit } from './pointCloud'
-import { cloudSource } from './rosTopics'
-import { trajectoryColor } from './trajectory'
+import { cloudSource, topicPattern } from './rosTopics'
+import { defaultTrajectoryStyle } from './trajectory'
+import { TrajectoryStylePicker } from './TrajectoryStylePicker'
 import { useCloudStream } from './useCloudStream'
 
 type MapPanelProps = {
-  initialTopic: string
+  topic: string
+  isPath: boolean
   topics: string[]
   url: string
   enabled: boolean
+  onChangeTopic: (topic: string) => void
   onAddTopic: (topic: string) => void
   onRemove: () => void
 }
@@ -23,8 +26,7 @@ const minPointSize = 1
 const maxPointSize = 5
 const manualOption = '__manual__'
 
-export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRemove }: MapPanelProps) {
-  const [topic, setTopic] = useState(initialTopic)
+export function MapPanel({ topic, topics, isPath, url, enabled, onChangeTopic, onAddTopic, onRemove }: MapPanelProps) {
   const [manualTopic, setManualTopic] = useState('')
   const [pointLimit, setPointLimit] = useState<PointLimit>(defaultPointLimit)
   const [pointSize, setPointSize] = useState(2)
@@ -32,6 +34,7 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
   const [color, setColor] = useState(initialCloudColor)
   const [grid, setGrid] = useState(true)
   const [pathVisible, setPathVisible] = useState(true)
+  const [pathStyle, setPathStyle] = useState(defaultTrajectoryStyle)
   const [bev, setBev] = useState(false)
   const [fitRequest, setFitRequest] = useState(0)
   const [size, setSize] = useState<Size | null>(null)
@@ -39,7 +42,7 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
   const panel = useRef<HTMLElement>(null)
   const topicDialog = useRef<HTMLDialogElement>(null)
   const drag = useRef<Drag | null>(null)
-  const source = useMemo(() => cloudSource(topic), [topic])
+  const source = useMemo(() => cloudSource(topic, isPath), [topic, isPath])
   const { connection, cloud, trajectory, error, exportCloud } = useCloudStream(url, source, enabled, pointLimit, color.heights)
   const matchingFrame = !cloud || !trajectory || cloud.frame === trajectory.frame
   const trajectoryStatus = !source?.pathTopic ? '—'
@@ -49,7 +52,9 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
   const visiblePoints = cloud ? cloud.positions.length / 3 : 0
   const stale = cloud && (connection !== 'connected' || tick - cloud.receivedAt > 3500)
   const waitingText = connection === 'connected'
-    ? cloud ? '当前消息没有可显示的点' : `等待 ${topic} 的点云`
+    ? source?.topic
+      ? cloud ? '当前消息没有可显示的点' : `等待 ${source.topic} 的点云`
+      : trajectory ? '当前消息没有可显示的轨迹' : `等待 ${source?.pathTopic} 的轨迹`
     : connection === 'disconnected' ? '等待连接 rosbridge' : '正在连接 rosbridge'
 
   useEffect(() => {
@@ -70,7 +75,7 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
       setManualTopic('')
       topicDialog.current?.showModal()
     } else {
-      setTopic(next)
+      onChangeTopic(next)
     }
   }
 
@@ -79,7 +84,7 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
     const next = manualTopic.trim()
     if (!next) return
     onAddTopic(next)
-    setTopic(next)
+    onChangeTopic(next)
     topicDialog.current?.close()
   }
 
@@ -110,7 +115,7 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
           <span>Topic</span>
           <select className="compact-control topic-select" value={topic}
             onChange={(event) => selectTopic(event.currentTarget.value)}>
-            <option value="">选择点云 topic</option>
+            <option value="">选择点云或轨迹 topic</option>
             {topicOptions.map((name) => <option value={name} key={name}>{name}</option>)}
             <option value={manualOption}>手动输入 topic…</option>
           </select>
@@ -128,8 +133,10 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
           key={topic}
           cloud={cloud}
           trajectory={pathVisible && matchingFrame ? trajectory : null}
+          trajectoryStyle={pathStyle}
           heightLimits={color.heights}
           solidColor={color.mode === 'solid' ? color.solid : null}
+          showHeightLegend={!!source.topic}
           bev={bev}
           pointSize={pointSize}
           gridVisible={grid}
@@ -138,41 +145,47 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
         />
       ) : (
         <div className="viewport empty-viewport">
-          <div><span className="target" aria-hidden="true" />从上方下拉框选择点云 topic</div>
+          <div><span className="target" aria-hidden="true" />从上方下拉框选择点云或轨迹 topic</div>
         </div>
       )}
 
       {source && (
         <>
           <div className="viewer-footer">
-            <label className="limit-control">
-              显示上限
-              <select className="compact-control" value={pointLimit}
-                onChange={(event) => setPointLimit(Number(event.currentTarget.value) as PointLimit)}>
-                {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
-              </select>
-            </label>
-            <CloudColorPicker value={color} onChange={setColor} />
-            <div className="point-size">
-              <label>
-                点大小
-                <input type="range" aria-label="调整点大小" min={minPointSize} max={maxPointSize} step="0.1"
-                  value={pointSize} onChange={(event) => commitPointSize(event.currentTarget.valueAsNumber)} />
-                <input className="compact-control" type="number" aria-label="点大小数值" min={minPointSize} max={maxPointSize} step="0.1" value={sizeText}
-                  onChange={(event) => {
-                    const { value, valueAsNumber } = event.currentTarget
-                    setSizeText(value)
-                    if (valueAsNumber >= minPointSize && valueAsNumber <= maxPointSize) setPointSize(valueAsNumber)
-                  }}
-                  onBlur={(event) => commitPointSize(event.currentTarget.valueAsNumber)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-              </label>
-            </div>
+            {source.topic && (
+              <>
+                <label className="limit-control">
+                  显示上限
+                  <select className="compact-control" value={pointLimit}
+                    onChange={(event) => setPointLimit(Number(event.currentTarget.value) as PointLimit)}>
+                    {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
+                  </select>
+                </label>
+                <CloudColorPicker value={color} onChange={setColor} />
+                <div className="point-size">
+                  <label>
+                    点大小
+                    <input type="range" aria-label="调整点大小" min={minPointSize} max={maxPointSize} step="0.1"
+                      value={pointSize} onChange={(event) => commitPointSize(event.currentTarget.valueAsNumber)} />
+                    <input className="compact-control" type="number" aria-label="点大小数值" min={minPointSize} max={maxPointSize} step="0.1" value={sizeText}
+                      onChange={(event) => {
+                        const { value, valueAsNumber } = event.currentTarget
+                        setSizeText(value)
+                        if (valueAsNumber >= minPointSize && valueAsNumber <= maxPointSize) setPointSize(valueAsNumber)
+                      }}
+                      onBlur={(event) => commitPointSize(event.currentTarget.valueAsNumber)}
+                      onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
+                  </label>
+                </div>
+              </>
+            )}
             {source.pathTopic && (
-              <label className="checkbox">
-                <input type="checkbox" checked={pathVisible} onChange={(event) => setPathVisible(event.currentTarget.checked)} />
-                <span className="path-swatch" style={{ backgroundColor: trajectoryColor }} aria-hidden="true" />轨迹
-              </label>
+              <>
+                <TrajectoryStylePicker value={pathStyle} onChange={setPathStyle} />
+                <label className="checkbox">
+                  <input type="checkbox" checked={pathVisible} onChange={(event) => setPathVisible(event.currentTarget.checked)} />轨迹
+                </label>
+              </>
             )}
             <label className="checkbox">
               <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
@@ -184,22 +197,28 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
               <span className="stream-state">
                 <span className={visiblePoints && !stale ? 'ready' : ''} aria-hidden="true" />
                 {visiblePoints ? (stale ? '保留已接收点云' : `显示 ${number.format(visiblePoints)} 点`)
-                  : cloud ? '当前没有有效点' : '数据详情'}
+                  : source.topic && cloud ? '当前没有有效点' : '数据详情'}
               </span>
               {visiblePoints > 0 && stale && <span>{number.format(visiblePoints)} 点</span>}
             </summary>
             <dl className="metrics">
-              <div><dt>收到点数</dt><dd>{cloud ? number.format(cloud.sourcePoints) : '—'}</dd></div>
-              <div><dt>原始点数</dt><dd>{cloud ? number.format(cloud.storedPoints) : '—'}</dd></div>
-              <div><dt>显示点数</dt><dd>{cloud ? number.format(visiblePoints) : '—'}</dd></div>
-              <div><dt>坐标系</dt><dd title={cloud?.frame}>{cloud?.frame ?? '—'}</dd></div>
-              <div><dt>ROS 时间</dt><dd>{cloud?.stamp ?? '—'}</dd></div>
+              {source.topic && (
+                <>
+                  <div><dt>收到点数</dt><dd>{cloud ? number.format(cloud.sourcePoints) : '—'}</dd></div>
+                  <div><dt>原始点数</dt><dd>{cloud ? number.format(cloud.storedPoints) : '—'}</dd></div>
+                  <div><dt>显示点数</dt><dd>{cloud ? number.format(visiblePoints) : '—'}</dd></div>
+                  <div><dt>ROS 时间</dt><dd>{cloud?.stamp ?? '—'}</dd></div>
+                </>
+              )}
+              <div><dt>坐标系</dt><dd>{cloud?.frame ?? trajectory?.frame ?? '—'}</dd></div>
               {source.pathTopic && <div><dt>轨迹</dt><dd title={source.pathTopic}>{trajectoryStatus}</dd></div>}
               {cloud?.voxelSize && <div><dt>体素边长</dt><dd>{cloud.voxelSize.toPrecision(3)} m</dd></div>}
             </dl>
-            <button className="button quiet" type="button" disabled={!cloud?.storedPoints} onClick={exportCloud}>
-              保存原始点云（PCD）
-            </button>
+            {source.topic && (
+              <button className="button quiet" type="button" disabled={!cloud?.storedPoints} onClick={exportCloud}>
+                保存原始点云（PCD）
+              </button>
+            )}
           </details>
         </>
       )}
@@ -230,11 +249,11 @@ export function MapPanel({ initialTopic, topics, url, enabled, onAddTopic, onRem
         />
       </footer>
 
-      <dialog className="settings-dialog panel" ref={topicDialog} aria-label="手动输入点云 topic">
+      <dialog className="settings-dialog panel" ref={topicDialog} aria-label="手动输入 topic">
         <form onSubmit={submitTopic}>
-          <header className="dialog-header"><h2>点云 topic</h2></header>
+          <header className="dialog-header"><h2>点云或轨迹 topic</h2></header>
           <label className="topic-input">ROS 话题名称
-            <input className="compact-control" type="text" required pattern="/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*"
+            <input className="compact-control" type="text" required pattern={topicPattern}
               placeholder="/aft_pgo_map_1" value={manualTopic} onChange={(event) => setManualTopic(event.currentTarget.value)}
               autoComplete="off" spellCheck={false} />
           </label>

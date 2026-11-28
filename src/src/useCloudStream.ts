@@ -25,7 +25,7 @@ function savePcd(blob: Blob, topic: string) {
 export function useCloudStream(
   url: string, source: CloudSource | null, enabled: boolean, limit: PointLimit, heights: HeightLimits,
 ) {
-  const selectionKey = JSON.stringify([url, source?.topic, enabled])
+  const selectionKey = JSON.stringify([url, source?.topic, source?.pathTopic, enabled])
   const startingConnection = source && enabled ? 'connecting' : 'disconnected'
   const [stream, setStream] = useState<Stream & { selectionKey?: string }>(initialStream)
   const currentWorker = useRef<Worker | null>(null)

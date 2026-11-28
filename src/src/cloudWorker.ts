@@ -6,7 +6,7 @@ import { decodePointCloud, type PointLimit } from './pointCloud'
 import { decodeTrajectory, type Trajectory } from './trajectory'
 
 export type Connection = 'connecting' | 'connected' | 'retrying' | 'disconnected'
-export type CloudSource = { topic: string; pathTopic?: string; mode: 'scans' | 'snapshot' }
+export type CloudSource = { topic?: string; pathTopic?: string; mode: 'scans' | 'snapshot' }
 type ViewSettings = { limit: PointLimit; heights: HeightLimits }
 type Selection = { id: number; url: string; source: CloudSource; enabled: boolean }
 export type CloudWorkerRequest =
@@ -35,7 +35,7 @@ function select(selection: Selection, settings: ViewSettings) {
   stop()
   const { id, url, source, enabled } = selection
   activeId = id
-  const key = JSON.stringify([url, source.topic])
+  const key = JSON.stringify([url, source.topic, source.pathTopic])
   let dataset = datasets.get(key)
   if (!dataset) {
     dataset = { cloud: new CloudBuffer(), trajectory: null }

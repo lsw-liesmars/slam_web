@@ -10,7 +10,8 @@ export type Trajectory = {
   positions: Float32Array<ArrayBuffer>
 }
 
-export const trajectoryColor = '#fff0d5'
+export type TrajectoryStyle = { color: string; width: number }
+export const defaultTrajectoryStyle: TrajectoryStyle = { color: '#fff0d5', width: 2.5 }
 
 export function decodeTrajectory(message: PathMessage): Trajectory {
   if (!Array.isArray(message.poses)) throw new Error('nav_msgs/Path 缺少 poses')

@@ -5,12 +5,14 @@ import { Line2 } from 'three/addons/lines/Line2.js'
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { heightPalette, type HeightLimits, type RenderCloud } from './cloudRenderData'
-import { trajectoryColor, type Trajectory } from './trajectory'
+import { defaultTrajectoryStyle, type Trajectory, type TrajectoryStyle } from './trajectory'
 
 type ViewportProps = {
   cloud: RenderCloud | null
   trajectory: Trajectory | null
+  trajectoryStyle: TrajectoryStyle
   heightLimits: HeightLimits
+  showHeightLegend: boolean
   solidColor: string | null
   bev: boolean
   pointSize: number
@@ -33,7 +35,8 @@ const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 const heightFormatter = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 8 })
 
 export function CloudViewport({
-  cloud, trajectory, heightLimits, solidColor, bev, pointSize, gridVisible, fitRequest, waitingText,
+  cloud, trajectory, trajectoryStyle, heightLimits, showHeightLegend, solidColor, bev,
+  pointSize, gridVisible, fitRequest, waitingText,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
@@ -70,6 +73,7 @@ export function CloudViewport({
     let controls = new OrbitControls(camera, renderer.domElement)
     let aspect = 1
     let moved = false
+    let freeView: { position: THREE.Vector3; target: THREE.Vector3; maxDistance: number; moved: boolean } | null = null
     const markMoved = () => { moved = true }
     const points = new THREE.Points(
       new THREE.BufferGeometry(),
@@ -80,12 +84,12 @@ export function CloudViewport({
     grid.position.z = -0.02
     const path = new Line2(
       new LineGeometry(),
-      new LineMaterial({ color: trajectoryColor, linewidth: 2.5, depthTest: false, depthWrite: false }),
+      new LineMaterial({ color: defaultTrajectoryStyle.color, linewidth: defaultTrajectoryStyle.width, depthTest: false, depthWrite: false }),
     )
     const pathEnd = new THREE.Points(
       new THREE.BufferGeometry(),
       new THREE.PointsMaterial({
-        color: trajectoryColor, size: 6, sizeAttenuation: false, depthTest: false, depthWrite: false,
+        color: defaultTrajectoryStyle.color, size: 6, sizeAttenuation: false, depthTest: false, depthWrite: false,
       }),
     )
     path.visible = false
@@ -148,6 +152,14 @@ export function CloudViewport({
     const setBev = (enabled: boolean) => {
       const next = enabled ? overhead : perspective
       if (camera === next) return
+      if (enabled) {
+        freeView = {
+          position: perspective.position.clone(),
+          target: controls.target.clone(),
+          maxDistance: controls.maxDistance,
+          moved,
+        }
+      }
       controls.dispose()
       camera = next
       controls = new OrbitControls(camera, renderer.domElement)
@@ -161,7 +173,17 @@ export function CloudViewport({
       renderer.domElement.setAttribute('aria-label', enabled ? '可平移和缩放的 BEV 点云与轨迹' : '可旋转、平移和缩放的三维点云与轨迹')
       controls.addEventListener('change', render)
       controls.addEventListener('start', markMoved)
-      fit()
+      if (!enabled && freeView) {
+        perspective.position.copy(freeView.position)
+        controls.target.copy(freeView.target)
+        controls.maxDistance = freeView.maxDistance
+        moved = freeView.moved
+        freeView = null
+        controls.update()
+        render()
+      } else {
+        fit()
+      }
     }
 
     const resize = () => {
@@ -279,6 +301,16 @@ export function CloudViewport({
   }, [pointSize, gridVisible, solidColor])
 
   useEffect(() => {
+    const viewport = scene.current
+    if (!viewport) return
+    viewport.path.material.color.set(trajectoryStyle.color)
+    viewport.path.material.linewidth = trajectoryStyle.width
+    viewport.pathEnd.material.color.set(trajectoryStyle.color)
+    viewport.pathEnd.material.size = Math.max(3, trajectoryStyle.width * 2.4)
+    viewport.render()
+  }, [trajectoryStyle])
+
+  useEffect(() => {
     scene.current?.setBev(bev)
   }, [bev])
 
@@ -296,7 +328,7 @@ export function CloudViewport({
           {placeholder}
         </div>
       )}
-      {!error && solidColor === null && (
+      {!error && showHeightLegend && solidColor === null && (
         <aside className="height-legend" aria-label="Z 高度色带">
           <div className="height-legend-heading">Z 高度 <span>m</span></div>
           <div className="height-ramp" style={{ background: `linear-gradient(90deg, ${heightPalette.join(', ')})` }} />

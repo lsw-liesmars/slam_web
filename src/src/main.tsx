@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MapPanel } from './MapPanel'
-import { defaultTopic, useRosTopics } from './rosTopics'
+import { firstTopic, topicPattern, useRosTopics } from './rosTopics'
 import './styles.css'
 
 const defaultUrl = 'ws://127.0.0.1:9090'
@@ -12,25 +12,62 @@ const statuses = {
   connected: ['ROS 已连接', 'online'],
 }
 
+const defaultTopicKey = 'mrdr-default-topic'
+
+function readDefaultTopic() {
+  try {
+    const saved = localStorage.getItem(defaultTopicKey)
+    if (saved && new RegExp(`^${topicPattern}$`).test(saved)) return saved
+  } catch {
+    // The first topic also works when browser storage is unavailable.
+  }
+  return firstTopic
+}
+
 function App() {
-  const [maps, setMaps] = useState([{ id: 0, initialTopic: defaultTopic }])
+  const [defaultDraft, setDefaultDraft] = useState(readDefaultTopic)
+  const [defaultStatus, setDefaultStatus] = useState('')
+  const [maps, setMaps] = useState(() => [{ id: 0, topic: defaultDraft }])
   const nextId = useRef(1)
   const connectionDialog = useRef<HTMLDialogElement>(null)
   const [urlInput, setUrlInput] = useState(defaultUrl)
   const [url, setUrl] = useState(defaultUrl)
   const [enabled, setEnabled] = useState(true)
   const [manualTopics, setManualTopics] = useState<string[]>([])
-  const { topics, connection, discoveryError } = useRosTopics(url, enabled)
+  const { topics, pathTopics, connection, discoveryError } = useRosTopics(url, enabled)
   const choices = useMemo(() => [...new Set([...topics, ...manualTopics])], [topics, manualTopics])
   const [statusText, statusClass] = statuses[connection]
 
   function addMap() {
     const id = nextId.current++
-    setMaps((current) => [...current, { id, initialTopic: '' }])
+    setMaps((current) => [...current, { id, topic: '' }])
   }
 
   function addTopic(topic: string) {
     setManualTopics((current) => current.includes(topic) ? current : [...current, topic])
+  }
+
+  function setMapTopic(id: number, topic: string) {
+    setMaps((current) => current.map((map) => map.id === id ? { ...map, topic } : map))
+  }
+
+  function applyDefault(event: React.FormEvent) {
+    event.preventDefault()
+    const topic = defaultDraft.trim()
+    if (!topic) return
+    addTopic(topic)
+    if (maps[0]) {
+      setMapTopic(maps[0].id, topic)
+    } else {
+      setMaps([{ id: nextId.current++, topic }])
+    }
+
+    try {
+      localStorage.setItem(defaultTopicKey, topic)
+      setDefaultStatus('已保存')
+    } catch {
+      setDefaultStatus('已应用，浏览器存储不可用')
+    }
   }
 
   function applyConnection(event: React.FormEvent) {
@@ -42,30 +79,36 @@ function App() {
 
   return (
     <>
-      <header className="site-header">
-        <div className="shell header-inner">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>
-            MRDR-SLAM
-          </div>
-          <div className="header-actions">
-            <button className="button add-map" type="button" onClick={addMap}>
-              <span aria-hidden="true">+</span> 新增地图
-            </button>
-            <button className={`connection-badge ${statusClass}`} type="button" title="连接设置"
-              onClick={() => connectionDialog.current?.showModal()}>
-              <span aria-hidden="true" />{statusText}
-            </button>
-          </div>
-        </div>
-      </header>
+      <div className="dashboard">
+        <aside className="page-rail left-rail" aria-label="默认地图">
+          <form className="default-topic-form" onSubmit={applyDefault}>
+            <label htmlFor="default-topic">默认 topic</label>
+            <input id="default-topic" className="compact-control" type="text" required pattern={topicPattern}
+              value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
+              onChange={(event) => { setDefaultDraft(event.currentTarget.value); setDefaultStatus('') }} />
+            <button className="button quiet" type="submit">应用</button>
+            {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
+          </form>
+        </aside>
 
-      <main className="shell workspace" aria-label="地图工作区">
-        {maps.map(({ id, initialTopic }) => (
-          <MapPanel key={id} initialTopic={initialTopic} topics={choices} url={url} enabled={enabled}
-            onAddTopic={addTopic} onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
-        ))}
-      </main>
+        <main className="workspace" aria-label="地图工作区">
+          {maps.map(({ id, topic }) => (
+            <MapPanel key={id} topic={topic} topics={choices} isPath={pathTopics.includes(topic)}
+              url={url} enabled={enabled} onChangeTopic={(next) => setMapTopic(id, next)} onAddTopic={addTopic}
+              onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
+          ))}
+        </main>
+
+        <aside className="page-rail right-rail" aria-label="地图与连接操作">
+          <button className="button add-map" type="button" onClick={addMap}>
+            <span aria-hidden="true">+</span> 新增地图
+          </button>
+          <button className={`connection-badge ${statusClass}`} type="button" title="连接设置"
+            onClick={() => connectionDialog.current?.showModal()}>
+            <span aria-hidden="true" />{statusText}
+          </button>
+        </aside>
+      </div>
 
       <dialog className="settings-dialog panel" aria-label="ROS 连接设置" ref={connectionDialog}>
         <header className="dialog-header">
