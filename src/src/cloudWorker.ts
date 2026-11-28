@@ -11,22 +11,21 @@ type Settings = { url: string; enabled: boolean; sources: MapSource[]; limit: Po
 export type CloudWorkerRequest =
   | ({ type: 'configure' } & Settings)
   | { type: 'export'; topic: string; url: string }
-type CloudUpdate = { topic: string; cloud: RenderCloud; startedAt: number }
+type CloudUpdate = { topic: string; cloud: RenderCloud }
 type Event =
   | { type: 'connection'; connection: Connection }
   | { type: 'clouds'; updates: CloudUpdate[] }
-  | { type: 'trajectory'; topic: string; trajectory: Trajectory; startedAt: number }
+  | { type: 'trajectory'; topic: string; trajectory: Trajectory }
   | { type: 'export'; topic: string; blob: Blob }
   | { type: 'error'; topic: string; error: string }
 export type CloudWorkerEvent = Event & { url: string }
 
-type CloudDataset = { buffer: CloudBuffer; revision: number; startedAt: number }
-type PathDataset = { trajectory: Trajectory; startedAt: number }
+type CloudDataset = { buffer: CloudBuffer; revision: number }
 type Sample = { revision: number; budget: number; heights: HeightLimits }
 
 const worker = self as unknown as DedicatedWorkerGlobalScope
 const clouds = new Map<string, CloudDataset>()
-const paths = new Map<string, PathDataset>()
+const paths = new Map<string, Trajectory>()
 const samples = new Map<string, Sample>()
 const renderInterval = 150
 let settings: Settings = { url: '', enabled: false, sources: [], limit: defaultPointLimit }
@@ -69,16 +68,16 @@ function render() {
     if (!cloud) return
     const prepared = prepareCloud(cloud, heights)
     samples.set(topic, { revision: data.revision, budget, heights })
-    updates.push({ topic, cloud: prepared, startedAt: data.startedAt })
+    updates.push({ topic, cloud: prepared })
     transfer.push(prepared.positions.buffer, prepared.colors.buffer)
   })
 
   if (updates.length) send({ type: 'clouds', updates }, transfer)
 }
 
-function sendTrajectory(topic: string, data: PathDataset) {
-  const positions = data.trajectory.positions.slice()
-  send({ type: 'trajectory', topic, trajectory: { ...data.trajectory, positions }, startedAt: data.startedAt }, [positions.buffer])
+function sendTrajectory(topic: string, trajectory: Trajectory) {
+  const positions = trajectory.positions.slice()
+  send({ type: 'trajectory', topic, trajectory: { ...trajectory, positions } }, [positions.buffer])
 }
 
 function subscribe(connection: WebSocket, source: MapSource) {
@@ -133,7 +132,7 @@ function connect() {
         if (source.kind === 'cloud') {
           const cloud = decodePointCloud(envelope.msg)
           const id = key(topic)
-          const data = clouds.get(id) ?? { buffer: new CloudBuffer(), revision: 0, startedAt: Date.now() }
+          const data = clouds.get(id) ?? { buffer: new CloudBuffer(), revision: 0 }
           data.buffer.add(cloud, topic !== '/cloud_registered')
           data.revision++
           clouds.set(id, data)
@@ -142,9 +141,9 @@ function connect() {
           else if (renderTimer === undefined) renderTimer = setTimeout(render, delay)
         } else {
           const id = key(topic)
-          const data = { trajectory: decodeTrajectory(envelope.msg), startedAt: paths.get(id)?.startedAt ?? Date.now() }
-          paths.set(id, data)
-          sendTrajectory(topic, data)
+          const trajectory = decodeTrajectory(envelope.msg)
+          paths.set(id, trajectory)
+          sendTrajectory(topic, trajectory)
         }
       } catch (error) {
         send({ type: 'error', topic, error: error instanceof Error ? error.message : '收到无法解析的消息' })

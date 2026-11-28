@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { makeTopicRow, MapPanel, type MapSize, type TopicRow } from './MapPanel'
-import { firstTopic, topicPattern, useRosTopics, type TopicKind } from './rosTopics'
+import { makeTopicRow, MapPanel, topicFields, type MapSize, type TopicRow } from './MapPanel'
+import { firstTopic, guessTopicKind, topicPattern, useRosTopics, type TopicKind } from './rosTopics'
 import './styles.css'
 
 const defaultUrl = 'ws://127.0.0.1:9090'
@@ -13,6 +13,7 @@ const statuses = {
 }
 
 const defaultTopicKey = 'mrdr-default-topic'
+const defaultFrameKey = 'mrdr-default-frame'
 
 function readDefaultTopic() {
   try {
@@ -24,14 +25,38 @@ function readDefaultTopic() {
   return firstTopic
 }
 
+function readDefaultFrame() {
+  try {
+    const saved = localStorage.getItem(defaultFrameKey)?.trim().replace(/^\/+/, '')
+    if (saved) return saved
+  } catch {
+    // The default frame also works when browser storage is unavailable.
+  }
+  return 'camera_init'
+}
+
+function placeDefaultTopic(rows: TopicRow[], topic: string, kind: TopicKind) {
+  return rows.map((row, index) => {
+    const cloudTopic = row.cloudTopic === topic ? '' : row.cloudTopic
+    const pathTopic = row.pathTopic === topic ? '' : row.pathTopic
+    return index === 0 ? { ...row, cloudTopic, pathTopic, [topicFields[kind]]: topic }
+      : { ...row, cloudTopic, pathTopic }
+  })
+}
+
 type MapLayout = { id: number; rows: TopicRow[]; size?: MapSize }
 type Rail = 'left' | 'right'
 type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
 
 function App() {
-  const [defaultDraft, setDefaultDraft] = useState(readDefaultTopic)
+  const [defaultTopic, setDefaultTopic] = useState(readDefaultTopic)
+  const [defaultDraft, setDefaultDraft] = useState(defaultTopic)
+  const [defaultFrame, setDefaultFrame] = useState(readDefaultFrame)
+  const [frameDraft, setFrameDraft] = useState(defaultFrame)
   const [defaultStatus, setDefaultStatus] = useState('')
-  const [maps, setMaps] = useState<MapLayout[]>(() => [{ id: 0, rows: [makeTopicRow(0, defaultDraft)] }])
+  const [maps, setMaps] = useState<MapLayout[]>(() => [
+    { id: 0, rows: placeDefaultTopic([makeTopicRow(0)], defaultTopic, guessTopicKind(defaultTopic)) },
+  ])
   const nextId = useRef(1)
   const workspace = useRef<HTMLElement>(null)
   const widthSnapshot = useRef<WidthSnapshot | null>(null)
@@ -102,18 +127,26 @@ function App() {
   function applyDefault(event: React.FormEvent) {
     event.preventDefault()
     const topic = defaultDraft.trim()
+    const frame = frameDraft.trim().replace(/^\/+/, '')
+    if (!frame) {
+      setDefaultStatus('请输入默认坐标系')
+      return
+    }
     if (!topic) return
+    setDefaultTopic(topic)
+    setDefaultFrame(frame)
+    setFrameDraft(frame)
     addTopic(topic)
-    if (maps[0]) {
-      setMapRows(maps[0].id, ([first, ...rest]) => [
-        { ...first, topic }, ...rest.filter((row) => row.topic !== topic),
-      ])
-    } else {
-      setMaps([{ id: nextId.current++, rows: [makeTopicRow(0, topic)] }])
+    const kind = kinds[topic] ?? guessTopicKind(topic)
+    if (!maps.length) {
+      setMaps([{ id: nextId.current++, rows: placeDefaultTopic([makeTopicRow(0)], topic, kind) }])
+    } else if (topic !== defaultTopic || frame === defaultFrame) {
+      setMapRows(maps[0].id, (rows) => placeDefaultTopic(rows, topic, kind))
     }
 
     try {
       localStorage.setItem(defaultTopicKey, topic)
+      localStorage.setItem(defaultFrameKey, frame)
       setDefaultStatus('已保存')
     } catch {
       setDefaultStatus('已应用，浏览器存储不可用')
@@ -142,6 +175,10 @@ function App() {
             <input id="default-topic" className="compact-control" type="text" required pattern={topicPattern}
               value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
               onChange={(event) => { setDefaultDraft(event.currentTarget.value); setDefaultStatus('') }} />
+            <label htmlFor="default-frame">默认坐标系</label>
+            <input id="default-frame" className="compact-control" type="text" required
+              value={frameDraft} title={frameDraft} autoComplete="off" spellCheck={false}
+              onChange={(event) => { setFrameDraft(event.currentTarget.value); setDefaultStatus('') }} />
             <button className="button quiet" type="submit">应用</button>
             {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
           </form>
@@ -149,7 +186,7 @@ function App() {
 
         <main className="workspace" ref={workspace} aria-label="地图工作区">
           {maps.map(({ id, rows, size }) => (
-            <MapPanel key={id} rows={rows} topics={choices} topicKinds={kinds}
+            <MapPanel key={id} rows={rows} topics={choices} topicKinds={kinds} defaultFrame={defaultFrame}
               url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
               onChangeRows={(update) => setMapRows(id, update)} onAddTopic={addTopic}
               onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />

@@ -7,8 +7,8 @@ import type { Trajectory } from './trajectory'
 type Stream = {
   url: string
   connection: Connection
-  clouds: Record<string, { cloud: RenderCloud; startedAt: number }>
-  paths: Record<string, { trajectory: Trajectory; startedAt: number }>
+  clouds: Record<string, RenderCloud>
+  paths: Record<string, Trajectory>
   errors: Record<string, string>
 }
 
@@ -48,7 +48,7 @@ export function useCloudStream(url: string, sources: MapSource[], enabled: boole
             const clouds = { ...current.clouds }
             const errors = { ...current.errors }
             for (const update of data.updates) {
-              clouds[update.topic] = update
+              clouds[update.topic] = update.cloud
               delete errors[update.topic]
             }
             return { ...current, clouds, errors }
@@ -56,7 +56,7 @@ export function useCloudStream(url: string, sources: MapSource[], enabled: boole
           case 'trajectory': {
             const errors = { ...current.errors }
             delete errors[data.topic]
-            return { ...current, paths: { ...current.paths, [data.topic]: data }, errors }
+            return { ...current, paths: { ...current.paths, [data.topic]: data.trajectory }, errors }
           }
           case 'error':
             return { ...current, errors: { ...current.errors, [data.topic]: data.error } }
