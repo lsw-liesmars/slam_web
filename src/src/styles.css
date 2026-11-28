@@ -25,6 +25,7 @@ h2, p { margin: 0; }
   --left-rail-width: var(--left-rail-collapsed-width, clamp(148px, 12.5vw, 182px));
   display: grid; grid-template-columns: var(--left-rail-width) minmax(0, 1fr);
   grid-template-areas: "left maps"; align-items: start; gap: var(--dashboard-gap);
+  isolation: isolate;
   margin: 0; padding: 0;
 }
 .dashboard::before {
@@ -69,7 +70,6 @@ h2, p { margin: 0; }
   grid-area: maps; min-width: 0;
   display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--map-gap);
 }
-.map-dock, .map-host { display: contents; }
 .panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .panel h2 { font-size: 16px; font-weight: 680; }
 .map-card {
@@ -87,8 +87,6 @@ h2, p { margin: 0; }
   height: min(var(--floating-height), calc(100% - 16px));
   border-color: #45617e; box-shadow: 0 12px 36px #0008;
 }
-.map-window { overflow: hidden; }
-.map-window .map-card { width: 100%; height: 100dvh; border-radius: 0; }
 .map-card[data-docked="false"] { cursor: grab; }
 .map-card[data-docked="false"]:active { cursor: grabbing; }
 .map-card[data-docked="false"] :is(.viewport, dialog, label) { cursor: default; }

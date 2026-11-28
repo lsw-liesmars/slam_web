@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Line2 } from 'three/addons/lines/Line2.js'
@@ -27,7 +27,6 @@ type ViewportProps = {
   paths: PathLayer[]
   bev: boolean
   gridVisible: boolean
-  transfer: RefObject<((move: () => void) => void) | null>
   waitingText: string
   children?: React.ReactNode
 }
@@ -54,7 +53,7 @@ const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 
 export function CloudViewport({
-  clouds, paths, bev, gridVisible, transfer, waitingText, children,
+  clouds, paths, bev, gridVisible, waitingText, children,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
@@ -72,8 +71,7 @@ export function CloudViewport({
       return
     }
 
-    let view = window
-    renderer.setPixelRatio(Math.min(view.devicePixelRatio, 1.5))
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))
     const canvas = renderer.domElement
     canvas.setAttribute('aria-label', '可旋转、平移和缩放的三维点云与轨迹')
     element.appendChild(canvas)
@@ -118,7 +116,7 @@ export function CloudViewport({
     let frame: number | null = null
     const render = () => {
       if (frame !== null) return
-      frame = view.requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
         frame = null
         camera.updateMatrixWorld()
         const height = Math.max(1, element.clientHeight)
@@ -396,35 +394,17 @@ export function CloudViewport({
     controls.addEventListener('change', render)
     controls.addEventListener('start', markMoved)
     controls.update()
-    let observer = new view.ResizeObserver(resize)
+    const observer = new ResizeObserver(resize)
     observer.observe(element)
     canvas.addEventListener('pointerdown', startRotation, true)
     canvas.addEventListener('pointermove', rotateOverhead)
     canvas.addEventListener('lostpointercapture', endRotation)
     resize()
 
-    transfer.current = (move) => {
-      if (frame !== null) {
-        view.cancelAnimationFrame(frame)
-        frame = null
-      }
-      stopRotation()
-      observer.disconnect()
-      controls.disconnect()
-      move()
-      view = (element.ownerDocument.defaultView as typeof window | null) ?? window
-      controls.connect(canvas)
-      renderer.setPixelRatio(Math.min(view.devicePixelRatio, 1.5))
-      observer = new view.ResizeObserver(resize)
-      observer.observe(element)
-      resize()
-    }
-
     return () => {
       scene.current = null
-      transfer.current = null
       observer.disconnect()
-      if (frame !== null) view.cancelAnimationFrame(frame)
+      if (frame !== null) cancelAnimationFrame(frame)
       stopRotation()
       canvas.removeEventListener('pointerdown', startRotation, true)
       canvas.removeEventListener('pointermove', rotateOverhead)
@@ -439,7 +419,7 @@ export function CloudViewport({
       renderer.forceContextLoss()
       canvas.remove()
     }
-  }, [transfer])
+  }, [])
 
   useEffect(() => {
     scene.current?.updateLayers(clouds, paths)

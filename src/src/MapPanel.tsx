@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
 import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudColorPicker'
 import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
 import type { MapSource } from './cloudWorker'
@@ -45,7 +44,7 @@ type MapPanelProps = {
 
 type Bounds = Pick<DOMRect, 'width' | 'height' | 'left' | 'top'>
 type Drag = Bounds & { x: number; y: number; pointer: number; initialSize: MapSize | undefined; heightOnly: boolean }
-type WindowDrag = { x: number; y: number; pointer: number; bounds: Bounds; popup: Window | null }
+type WindowDrag = { x: number; y: number; pointer: number; bounds: Bounds }
 
 const number = new Intl.NumberFormat('zh-CN')
 const minPointSize = 1
@@ -99,8 +98,8 @@ export function MapPanel({
   id, rows, topics, topicKinds, defaultFrame, url, enabled, size, onResize, onChangeRows, onAddTopic, onRemove,
 }: MapPanelProps) {
   const mapWindow = useMapWindow()
-  const { overlay, setOverlay, inPopup } = mapWindow
-  const floating = inPopup || overlay !== null
+  const { overlay, setOverlay } = mapWindow
+  const floating = overlay !== null
   const [pointLimit, setPointLimit] = useState(defaultPointLimit)
   const [customPointLimit, setCustomPointLimit] = useState<string | null>(null)
   const [pointLimitError, setPointLimitError] = useState(false)
@@ -253,13 +252,8 @@ export function MapPanel({
     if (!grip && target.closest('.viewport, dialog, button, input, select, textarea, label, a, [contenteditable]')) return
 
     const card = event.currentTarget
-    const bounds = card.getBoundingClientRect()
-    const popup = inPopup ? card.ownerDocument.defaultView : null
     windowDrag.current = {
-      pointer: event.pointerId, popup,
-      x: popup ? event.screenX : event.clientX,
-      y: popup ? event.screenY : event.clientY,
-      bounds: { width: bounds.width, height: bounds.height, left: popup?.screenX ?? bounds.left, top: popup?.screenY ?? bounds.top },
+      pointer: event.pointerId, x: event.clientX, y: event.clientY, bounds: card.getBoundingClientRect(),
     }
     event.preventDefault()
     grip?.focus({ preventScroll: true })
@@ -268,12 +262,7 @@ export function MapPanel({
 
   function dragWindow(event: PointerEvent<HTMLElement>) {
     const start = windowDrag.current
-    if (start?.pointer !== event.pointerId) return
-    if (start.popup) {
-      start.popup.moveTo(start.bounds.left + event.screenX - start.x, start.bounds.top + event.screenY - start.y)
-    } else {
-      moveOverlay(start.bounds, event.clientX - start.x, event.clientY - start.y)
-    }
+    if (start?.pointer === event.pointerId) moveOverlay(start.bounds, event.clientX - start.x, event.clientY - start.y)
   }
 
   function resizeFrom(start: Bounds, initialSize: MapSize | undefined, dx: number, dy: number) {
@@ -308,7 +297,7 @@ export function MapPanel({
   const mapLabel = firstTopic ? `地图 ${firstTopic}` : '空白地图'
   const windowLabel = floating ? '恢复到工作区' : '悬浮地图'
 
-  const content = (
+  return (
     <section ref={panel} className={`panel map-card${size?.width === undefined ? '' : ' resized'}${overlay ? ' map-overlay' : ''}`} style={style}
       data-map-id={id} data-docked={!floating} aria-label={mapLabel}
       onPointerDownCapture={startWindowDrag} onPointerMove={dragWindow} onFocusCapture={mapWindow.raise}
@@ -357,8 +346,7 @@ export function MapPanel({
                 const bounds = panel.current?.getBoundingClientRect()
                 if (!bounds || (!dx && !dy)) return
                 event.preventDefault()
-                if (inPopup) event.currentTarget.ownerDocument.defaultView?.moveBy(dx, dy)
-                else moveOverlay(bounds, dx, dy)
+                moveOverlay(bounds, dx, dy)
               }}><span aria-hidden="true">⠿</span></button>
           )}
           <button type="button" className="button quiet icon-button" aria-label="新增 Topic 行"
@@ -366,7 +354,7 @@ export function MapPanel({
           <button type="button" className="button quiet icon-button" aria-label={windowLabel} title={windowLabel}
             aria-pressed={floating} onClick={() => {
               const bounds = panel.current?.getBoundingClientRect()
-              if (bounds) mapWindow.toggle(bounds, mapLabel)
+              if (bounds) mapWindow.toggle(bounds)
             }}><span aria-hidden="true">{floating ? '↙' : '↗'}</span></button>
           <button type="button" className="button quiet" aria-pressed={bev} title="切换俯视图"
             onClick={() => setBev((value) => !value)} disabled={!firstTopic}>BEV</button>
@@ -376,7 +364,7 @@ export function MapPanel({
       </header>
 
       {firstTopic ? (
-        <CloudViewport clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid} transfer={mapWindow.transferCanvas}
+        <CloudViewport clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
           waitingText={stream.errors[''] || waitingText}>
           {metrics.some(({ kind }) => kind === 'cloud') && (
             <div className="viewport-stats">
@@ -495,7 +483,7 @@ export function MapPanel({
         </div>
       )}
 
-      {!inPopup && <footer className="resize-strip">
+      <footer className="resize-strip">
         <button className="resize-handle" type="button" aria-label="调整地图大小"
           title={overlay ? '拖动调整宽高，按住 Ctrl 只调整高度' : '拖动调整宽高，按住 Ctrl 只调整高度，双击恢复自动布局'}
           onPointerDown={(event) => {
@@ -526,7 +514,7 @@ export function MapPanel({
             }
           }}
         />
-      </footer>}
+      </footer>
 
       <dialog className="settings-dialog panel" ref={topicDialog} aria-labelledby={manualTitle}>
         <form onSubmit={submitTopic}>
@@ -546,11 +534,5 @@ export function MapPanel({
         </form>
       </dialog>
     </section>
-  )
-  return (
-    <>
-      <div className="map-dock" ref={mapWindow.dock} />
-      {createPortal(content, mapWindow.host)}
-    </>
   )
 }
