@@ -4,15 +4,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Line2 } from 'three/addons/lines/Line2.js'
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js'
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
-import { heightPalette, type HeightLimits, type RenderCloud } from './cloudRenderData'
+import type { RenderCloud } from './cloudRenderData'
 import { defaultTrajectoryStyle, type Trajectory, type TrajectoryStyle } from './trajectory'
 
 type ViewportProps = {
   cloud: RenderCloud | null
   trajectory: Trajectory | null
   trajectoryStyle: TrajectoryStyle
-  heightLimits: HeightLimits
-  showHeightLegend: boolean
   solidColor: string | null
   bev: boolean
   pointSize: number
@@ -40,10 +38,9 @@ type ViewState = {
 
 const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
-const heightFormatter = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 8 })
 
 export function CloudViewport({
-  cloud, trajectory, trajectoryStyle, heightLimits, showHeightLegend, solidColor, bev,
+  cloud, trajectory, trajectoryStyle, solidColor, bev,
   pointSize, gridVisible, fitRequest, waitingText,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
@@ -384,16 +381,6 @@ export function CloudViewport({
           <span className="target" aria-hidden="true" />
           {placeholder}
         </div>
-      )}
-      {!error && showHeightLegend && solidColor === null && (
-        <aside className="height-legend" aria-label="Z 高度色带">
-          <div className="height-legend-heading">Z 高度 <span>m</span></div>
-          <div className="height-ramp" style={{ background: `linear-gradient(90deg, ${heightPalette.join(', ')})` }} />
-          <div className="height-labels">
-            <span>≤ {heightFormatter.format(heightLimits[0])}</span>
-            <span>≥ {heightFormatter.format(heightLimits[1])}</span>
-          </div>
-        </aside>
       )}
       <div className="viewport-axes" aria-label="坐标轴标记">
         {bev ? <span>XY 俯视</span> : <><span>X</span><span>Y</span><span>Z ↑</span></>}

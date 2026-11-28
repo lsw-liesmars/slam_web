@@ -31,6 +31,11 @@ const minPointSize = 1
 const maxPointSize = 5
 const manualOption = '__manual__'
 
+function formatDuration(seconds: number) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((part) => String(part).padStart(2, '0')).join(':')
+}
+
 export function MapPanel({
   topic, topics, isPath, url, enabled, size, onResize, onChangeTopic, onAddTopic, onRemove,
 }: MapPanelProps) {
@@ -45,6 +50,7 @@ export function MapPanel({
   const [bev, setBev] = useState(false)
   const [fitRequest, setFitRequest] = useState(0)
   const [tick, setTick] = useState(0)
+  const [startedAt, setStartedAt] = useState<number | null>(null)
   const panel = useRef<HTMLElement>(null)
   const topicDialog = useRef<HTMLDialogElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -55,6 +61,8 @@ export function MapPanel({
     : !trajectory ? '等待轨迹'
     : !matchingFrame ? '坐标系不一致'
     : `${number.format(trajectory.positions.length / 3)} 个位姿`
+  const hasData = cloud !== null || trajectory !== null
+  const elapsed = startedAt === null ? 0 : Math.floor(Math.max(0, tick - startedAt) / 1000)
   const visiblePoints = cloud ? cloud.positions.length / 3 : 0
   const stale = cloud && (connection !== 'connected' || tick - cloud.receivedAt > 3500)
   const waitingText = connection === 'connected'
@@ -64,10 +72,15 @@ export function MapPanel({
     : connection === 'disconnected' ? '等待连接 rosbridge' : '正在连接 rosbridge'
 
   useEffect(() => {
+    setStartedAt(null)
     if (!topic) return
     const timer = setInterval(() => setTick(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [topic])
+  }, [topic, url])
+
+  useEffect(() => {
+    if (hasData) setStartedAt((current) => current ?? Date.now())
+  }, [hasData, topic, url])
 
   function commitPointSize(value: number) {
     const clamped = Number.isFinite(value) ? Math.min(maxPointSize, Math.max(minPointSize, value)) : pointSize
@@ -135,9 +148,7 @@ export function MapPanel({
           cloud={cloud}
           trajectory={pathVisible && matchingFrame ? trajectory : null}
           trajectoryStyle={pathStyle}
-          heightLimits={color.heights}
           solidColor={color.mode === 'solid' ? color.solid : null}
-          showHeightLegend={!!source.topic}
           bev={bev}
           pointSize={pointSize}
           gridVisible={grid}
@@ -153,6 +164,9 @@ export function MapPanel({
       {source && (
         <>
           <div className="viewer-footer">
+            <span className="runtime">
+              运行时长 <span className="runtime-value" role="timer">{formatDuration(elapsed)}</span>
+            </span>
             {source.topic && (
               <>
                 <label className="limit-control">

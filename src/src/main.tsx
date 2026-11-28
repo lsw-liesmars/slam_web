@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MapPanel, type MapSize } from './MapPanel'
 import { firstTopic, topicPattern, useRosTopics } from './rosTopics'
@@ -25,12 +25,17 @@ function readDefaultTopic() {
 }
 
 type MapLayout = { id: number; topic: string; size?: MapSize }
+type Rail = 'left' | 'right'
+type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
 
 function App() {
   const [defaultDraft, setDefaultDraft] = useState(readDefaultTopic)
   const [defaultStatus, setDefaultStatus] = useState('')
   const [maps, setMaps] = useState<MapLayout[]>(() => [{ id: 0, topic: defaultDraft }])
   const nextId = useRef(1)
+  const workspace = useRef<HTMLElement>(null)
+  const widthSnapshot = useRef<WidthSnapshot | null>(null)
+  const [collapsed, setCollapsed] = useState({ left: false, right: false })
   const connectionDialog = useRef<HTMLDialogElement>(null)
   const [urlInput, setUrlInput] = useState(defaultUrl)
   const [url, setUrl] = useState(defaultUrl)
@@ -39,6 +44,37 @@ function App() {
   const { topics, pathTopics, connection, discoveryError } = useRosTopics(url, enabled)
   const choices = useMemo(() => [...new Set([...topics, ...manualTopics])], [topics, manualTopics])
   const [statusText, statusClass] = statuses[connection]
+
+  function toggleRail(side: Rail) {
+    const element = workspace.current
+    if (element && maps.some((map) => map.size?.width !== undefined)) {
+      const boxes = Array.from(element.children, (card) => card.getBoundingClientRect())
+      const rowCounts = new Map<number, number>()
+      for (const { top } of boxes) rowCounts.set(top, (rowCounts.get(top) ?? 0) + 1)
+      const gap = Number.parseFloat(getComputedStyle(element).columnGap)
+      const cards: WidthSnapshot['cards'] = new Map()
+      maps.forEach((map, index) => {
+        const box = boxes[index]
+        if (!box || map.size?.width === undefined) return
+        cards.set(map.id, { width: box.width, gap: ((rowCounts.get(box.top) ?? 1) - 1) * gap })
+      })
+      widthSnapshot.current = { width: element.getBoundingClientRect().width, cards }
+    }
+    setCollapsed((current) => ({ ...current, [side]: !current[side] }))
+  }
+
+  useLayoutEffect(() => {
+    const previous = widthSnapshot.current
+    widthSnapshot.current = null
+    const width = workspace.current?.getBoundingClientRect().width
+    if (!previous || !width || width === previous.width) return
+    setMaps((current) => current.map((map) => {
+      const card = previous.cards.get(map.id)
+      if (!card || previous.width <= card.gap) return map
+      const scaled = card.width * (width - card.gap) / (previous.width - card.gap)
+      return { ...map, size: { ...map.size, width: scaled } }
+    }))
+  }, [collapsed])
 
   function addMap() {
     const id = nextId.current++
@@ -88,9 +124,15 @@ function App() {
 
   return (
     <>
-      <div className="dashboard">
+      <div className="dashboard" data-left-collapsed={collapsed.left} data-right-collapsed={collapsed.right}>
         <aside className="page-rail left-rail" aria-label="默认地图">
-          <form className="default-topic-form" onSubmit={applyDefault}>
+          <button className="button quiet icon-button rail-toggle" type="button"
+            aria-controls="left-rail-controls" aria-expanded={!collapsed.left}
+            aria-label={collapsed.left ? '展开左侧栏' : '收起左侧栏'}
+            title={collapsed.left ? '展开左侧栏' : '收起左侧栏'} onClick={() => toggleRail('left')}>
+            <span aria-hidden="true">{collapsed.left ? '›' : '‹'}</span>
+          </button>
+          <form id="left-rail-controls" className="default-topic-form" hidden={collapsed.left} onSubmit={applyDefault}>
             <label htmlFor="default-topic">默认 topic</label>
             <input id="default-topic" className="compact-control" type="text" required pattern={topicPattern}
               value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
@@ -100,7 +142,7 @@ function App() {
           </form>
         </aside>
 
-        <main className="workspace" aria-label="地图工作区">
+        <main className="workspace" ref={workspace} aria-label="地图工作区">
           {maps.map(({ id, topic, size }) => (
             <MapPanel key={id} topic={topic} topics={choices} isPath={pathTopics.includes(topic)}
               url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
@@ -110,13 +152,21 @@ function App() {
         </main>
 
         <aside className="page-rail right-rail" aria-label="地图与连接操作">
-          <button className="button add-map" type="button" onClick={addMap}>
-            <span aria-hidden="true">+</span> 新增地图
+          <button className="button quiet icon-button rail-toggle" type="button"
+            aria-controls="right-rail-controls" aria-expanded={!collapsed.right}
+            aria-label={collapsed.right ? '展开右侧栏' : '收起右侧栏'}
+            title={collapsed.right ? '展开右侧栏' : '收起右侧栏'} onClick={() => toggleRail('right')}>
+            <span aria-hidden="true">{collapsed.right ? '‹' : '›'}</span>
           </button>
-          <button className={`connection-badge ${statusClass}`} type="button" title="连接设置"
-            onClick={() => connectionDialog.current?.showModal()}>
-            <span aria-hidden="true" />{statusText}
-          </button>
+          <div id="right-rail-controls" className="rail-actions" hidden={collapsed.right}>
+            <button className="button add-map" type="button" onClick={addMap}>
+              <span aria-hidden="true">+</span> 新增地图
+            </button>
+            <button className={`connection-badge ${statusClass}`} type="button" title="连接设置"
+              onClick={() => connectionDialog.current?.showModal()}>
+              <span aria-hidden="true" />{statusText}
+            </button>
+          </div>
         </aside>
       </div>
 

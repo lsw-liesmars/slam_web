@@ -5,6 +5,7 @@ import { defaultHeightLimits, heightPalette, type HeightLimits } from './cloudRe
 export type CloudColor = { mode: 'height' | 'solid'; heights: HeightLimits; solid: string }
 
 const heightStorageKey = 'mrdr-z-height'
+const heightRamp = `linear-gradient(90deg, ${heightPalette.join(', ')})`
 
 export function initialCloudColor(): CloudColor {
   let heights = defaultHeightLimits
@@ -65,7 +66,7 @@ export function CloudColorPicker({ value, onChange }: { value: CloudColor; onCha
     <>
       <button className="button quiet color-button" type="button" onClick={open}>
         <span className="color-sample" style={{
-          background: value.mode === 'solid' ? value.solid : `linear-gradient(90deg, ${heightPalette.join(', ')})`,
+          background: value.mode === 'solid' ? value.solid : heightRamp,
         }} aria-hidden="true" />
         点云颜色
       </button>
@@ -84,17 +85,27 @@ export function CloudColorPicker({ value, onChange }: { value: CloudColor; onCha
             </button>
           </div>
           {mode === 'height' ? (
-            <div className="height-fields">
-              {['最小值（m）', '最大值（m）'].map((label, index) => (
-                <label key={label}>
-                  {label}
-                  <input className="compact-control" type="number" step="any" value={heights[index]}
-                    onChange={(event) => {
-                      const entry = event.currentTarget.value
-                      setHeights((current) => index === 0 ? [entry, current[1]] : [current[0], entry])
-                    }} />
-                </label>
-              ))}
+            <div>
+              <section className="height-legend" aria-label="Z 高度色带">
+                <div className="height-legend-heading">Z 高度 <span>m</span></div>
+                <div className="height-ramp" style={{ background: heightRamp }} />
+                <div className="height-labels">
+                  <span>≤ {heights[0] || '—'}</span>
+                  <span>≥ {heights[1] || '—'}</span>
+                </div>
+              </section>
+              <div className="height-fields">
+                {['最小值（m）', '最大值（m）'].map((label, index) => (
+                  <label key={label}>
+                    {label}
+                    <input className="compact-control" type="number" step="any" value={heights[index]}
+                      onChange={(event) => {
+                        const entry = event.currentTarget.value
+                        setHeights((current) => index === 0 ? [entry, current[1]] : [current[0], entry])
+                      }} />
+                  </label>
+                ))}
+              </div>
             </div>
           ) : (
             <ColorPalette value={solid} fallback={value.solid}
