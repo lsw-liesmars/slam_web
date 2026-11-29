@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Connection } from './cloudWorker'
 
-export const firstTopic = '/aft_pgo_path_0'
+export const firstTopic = '/cloud_registered'
 export const topicPattern = '/[A-Za-z0-9_]+(/[A-Za-z0-9_]+)*'
 export type TopicKind = 'cloud' | 'path'
 const knownTopics = ['/cloud_registered', '/path', ...[0, 1, 2].flatMap((id) => [
