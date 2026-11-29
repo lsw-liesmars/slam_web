@@ -154,9 +154,9 @@ h2, p { margin: 0; }
   display: flex; flex-wrap: wrap; align-items: center;
   gap: 4px 12px; padding: 4px 9px; font-size: 12px; color: var(--muted);
 }
-.viewer-grid-export { display: flex; align-items: center; gap: 6px; }
-.viewer-footer .export-clouds { min-height: 26px; padding-block: 2px; font-size: 12px; }
-.viewer-footer .viewer-error { flex-basis: 100%; margin: 0; font-size: 12px; }
+.viewer-grid-export { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.viewer-grid-export .button { min-height: 26px; padding-block: 2px; font-size: 12px; }
+.viewer-footer :is(.viewer-error, .viewer-message) { flex-basis: 100%; margin: 0; font-size: 12px; }
 .limit-control, .frame-control, .point-size, .checkbox { display: flex; align-items: center; gap: 6px; }
 .limit-control { white-space: nowrap; }
 .limit-control select, .custom-point-limit { padding-block: 2px; font-size: 12px; }

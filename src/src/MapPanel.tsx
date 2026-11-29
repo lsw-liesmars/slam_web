@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudColorPicker'
-import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
+import { CloudViewport, type CloudLayer, type CloudViewportHandle, type PathLayer } from './CloudViewport'
 import type { MapSource } from './cloudWorker'
+import { downloadFile } from './downloadFile'
 import { defaultPointLimit, pointLimits } from './pointCloud'
 import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
@@ -107,12 +108,15 @@ export function MapPanel({
   const [frameOverride, setFrameOverride] = useState<string | null>(null)
   const [grid, setGrid] = useState(true)
   const [bev, setBev] = useState(false)
+  const [exportingImage, setExportingImage] = useState(false)
+  const [imageFeedback, setImageFeedback] = useState<{ text: string; error: boolean } | null>(null)
   const [tick, setTick] = useState(() => Date.now())
   const [manualTopic, setManualTopic] = useState('')
   const [manualKind, setManualKind] = useState<TopicKind>('cloud')
   const [manualError, setManualError] = useState('')
   const manualTitle = useId()
   const panel = useRef<HTMLElement>(null)
+  const viewport = useRef<CloudViewportHandle>(null)
   const topicList = useRef<HTMLDivElement>(null)
   const topicDialog = useRef<HTMLDialogElement>(null)
   const manualRow = useRef(0)
@@ -204,6 +208,34 @@ export function MapPanel({
     const id = Math.max(...rows.map((row) => row.id)) + 1
     pendingFocus.current = id
     onChangeRows((current) => [...current, makeTopicRow(id)])
+  }
+
+  async function exportImage(toClipboard: boolean) {
+    if (!viewport.current || exportingImage) return
+    if (toClipboard && (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined')) {
+      setImageFeedback({ text: '当前页面无法写入图片到剪切板，可使用「保存图片到本地」。', error: true })
+      return
+    }
+
+    setExportingImage(true)
+    setImageFeedback(null)
+    try {
+      const image = viewport.current.captureImage()
+      if (toClipboard) {
+        // Start the write during the click so it keeps the browser's user activation.
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
+        setImageFeedback({ text: '地图图片已复制到剪切板。', error: false })
+      } else {
+        downloadFile(await image, `map-${id}.png`)
+      }
+    } catch {
+      setImageFeedback({
+        text: toClipboard ? '复制地图图片失败。请检查剪切板权限，或使用「保存图片到本地」。' : '保存地图图片失败，请重试。',
+        error: true,
+      })
+    } finally {
+      setExportingImage(false)
+    }
   }
 
   function selectTopic(id: number, kind: TopicKind, next: string) {
@@ -364,7 +396,7 @@ export function MapPanel({
       </header>
 
       {firstTopic ? (
-        <CloudViewport clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
+        <CloudViewport ref={viewport} clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
           waitingText={stream.errors[''] || waitingText}>
           {metrics.some(({ kind }) => kind === 'cloud') && (
             <div className="viewport-stats">
@@ -428,12 +460,20 @@ export function MapPanel({
           <label className="checkbox">
             <input type="checkbox" checked={grid} onChange={(event) => setGrid(event.currentTarget.checked)} />网格
           </label>
-          <button className="button quiet export-clouds" type="button" disabled={!original}
+          <button className="button quiet" type="button" disabled={!original}
             title="保存当前地图所有已选点云的原始 XYZ 数据"
-            onClick={() => stream.exportCloud()}>保存原始点云</button>
+            onClick={() => stream.exportCloud()}>点云-本地</button>
+          <button className="button quiet" type="button" disabled={!firstTopic || exportingImage}
+            onClick={() => void exportImage(true)}>图片-剪切板</button>
+          <button className="button quiet" type="button" disabled={!firstTopic || exportingImage}
+            onClick={() => void exportImage(false)}>图片-本地</button>
         </div>
         {pointLimitError && <p className="error viewer-error" id={pointLimitErrorId} role="alert">点云上限请输入有效的正整数。</p>}
         {stream.exportError && <p className="error viewer-error" role="alert">{stream.exportError}</p>}
+        {imageFeedback && (
+          <p className={imageFeedback.error ? 'error viewer-message' : 'viewer-message'}
+            role={imageFeedback.error ? 'alert' : 'status'}>{imageFeedback.text}</p>
+        )}
       </div>
 
       {metrics.length > 0 && (

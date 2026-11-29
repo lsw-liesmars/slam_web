@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RenderCloud } from './cloudRenderData'
 import type { CloudWorkerEvent, CloudWorkerRequest, Connection, MapSource } from './cloudWorker'
+import { downloadFile } from './downloadFile'
 import type { Trajectory } from './trajectory'
 
 type Stream = {
@@ -14,15 +15,6 @@ type Stream = {
 
 function initialStream(url = ''): Stream {
   return { url, connection: 'connecting', clouds: {}, paths: {}, errors: {} }
-}
-
-function downloadFile(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function useCloudStream(url: string, sources: MapSource[], enabled: boolean, limit: number) {

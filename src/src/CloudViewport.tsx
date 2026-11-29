@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Line2 } from 'three/addons/lines/Line2.js'
@@ -22,7 +22,10 @@ export type PathLayer = {
   style: TrajectoryStyle
 }
 
+export type CloudViewportHandle = { captureImage: () => Promise<Blob> }
+
 type ViewportProps = {
+  ref?: Ref<CloudViewportHandle>
   clouds: CloudLayer[]
   paths: PathLayer[]
   bev: boolean
@@ -36,7 +39,7 @@ type CloudObject = { points: Points; data: RenderCloud }
 type PoseMarker = THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>
 type PathObject = { line: Line2; endpoint: Points; marker: PoseMarker; data: Trajectory | null }
 
-type Scene = {
+type Scene = CloudViewportHandle & {
   updateLayers: (clouds: CloudLayer[], paths: PathLayer[]) => void
   setBev: (enabled: boolean) => void
   showGrid: (visible: boolean) => void
@@ -53,11 +56,18 @@ const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 
 export function CloudViewport({
-  clouds, paths, bev, gridVisible, waitingText, children,
+  ref, clouds, paths, bev, gridVisible, waitingText, children,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
   const [error, setError] = useState('')
+
+  useImperativeHandle(ref, () => ({
+    async captureImage() {
+      if (!scene.current) throw new Error('地图画面尚不可用。')
+      return scene.current.captureImage()
+    },
+  }), [])
 
   useEffect(() => {
     const element = container.current
@@ -113,21 +123,25 @@ export function CloudViewport({
     head.dispose()
     const projectedPose = new THREE.Vector3()
 
+    const drawFrame = () => {
+      camera.updateMatrixWorld()
+      const height = Math.max(1, element.clientHeight)
+      for (const { marker } of pathObjects.values()) {
+        if (!marker.visible) continue
+        const worldHeight = camera === overhead ? (overhead.top - overhead.bottom) / overhead.zoom
+          : 2 * Math.max(perspective.near, -projectedPose.copy(marker.position).applyMatrix4(perspective.matrixWorldInverse).z)
+            * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2)) / perspective.zoom
+        marker.scale.setScalar(16 * worldHeight / height)
+      }
+      renderer.render(world, camera)
+    }
+
     let frame: number | null = null
     const render = () => {
       if (frame !== null) return
       frame = requestAnimationFrame(() => {
         frame = null
-        camera.updateMatrixWorld()
-        const height = Math.max(1, element.clientHeight)
-        for (const { marker } of pathObjects.values()) {
-          if (!marker.visible) continue
-          const worldHeight = camera === overhead ? (overhead.top - overhead.bottom) / overhead.zoom
-            : 2 * Math.max(perspective.near, -projectedPose.copy(marker.position).applyMatrix4(perspective.matrixWorldInverse).z)
-              * Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2)) / perspective.zoom
-          marker.scale.setScalar(16 * worldHeight / height)
-        }
-        renderer.render(world, camera)
+        drawFrame()
       })
     }
     const stopRotation = () => {
@@ -390,7 +404,23 @@ export function CloudViewport({
       } else render()
     }
 
-    scene.current = { updateLayers, setBev, showGrid: (visible) => { grid.visible = visible; render() } }
+    scene.current = {
+      updateLayers,
+      setBev,
+      showGrid: (visible) => { grid.visible = visible; render() },
+      captureImage: () => new Promise<Blob>((resolve, reject) => {
+        if (renderer.getContext().isContextLost() || !canvas.width || !canvas.height) {
+          reject(new Error('地图画面尚不可用。'))
+          return
+        }
+        // Snapshot in the same task as rendering, before WebGL clears its drawing buffer.
+        drawFrame()
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob)
+          else reject(new Error('无法生成地图图片。'))
+        }, 'image/png')
+      }),
+    }
     controls.addEventListener('change', render)
     controls.addEventListener('start', markMoved)
     controls.update()
