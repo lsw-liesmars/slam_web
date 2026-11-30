@@ -8,7 +8,7 @@ import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
 import { useCloudStream } from './useCloudStream'
-import { overlayInset, useMapWindow } from './useMapWindow'
+import { useMapWindow, type WindowBounds as Bounds } from './useMapWindow'
 
 export type MapSize = { width?: number; height?: number }
 export type TopicRow = {
@@ -43,7 +43,6 @@ type MapPanelProps = {
   onRemove: () => void
 }
 
-type Bounds = Pick<DOMRect, 'width' | 'height' | 'left' | 'top'>
 type Drag = Bounds & { x: number; y: number; pointer: number; initialSize: MapSize | undefined; heightOnly: boolean }
 type WindowDrag = { x: number; y: number; pointer: number; bounds: Bounds }
 
@@ -99,7 +98,7 @@ export function MapPanel({
   id, rows, topics, topicKinds, defaultFrame, url, enabled, size, onResize, onChangeRows, onAddTopic, onRemove,
 }: MapPanelProps) {
   const mapWindow = useMapWindow()
-  const { overlay, setOverlay } = mapWindow
+  const { overlay } = mapWindow
   const floating = overlay !== null
   const [pointLimit, setPointLimit] = useState(defaultPointLimit)
   const [customPointLimit, setCustomPointLimit] = useState<string | null>(null)
@@ -270,12 +269,6 @@ export function MapPanel({
     topicDialog.current?.close()
   }
 
-  function moveOverlay(start: Bounds, dx: number, dy: number) {
-    const left = Math.max(overlayInset, Math.min(document.documentElement.clientWidth - start.width - overlayInset, start.left + dx))
-    const top = Math.max(overlayInset, Math.min(window.innerHeight - start.height - overlayInset, start.top + dy))
-    setOverlay((current) => current && { ...current, left, top })
-  }
-
   function startWindowDrag(event: PointerEvent<HTMLElement>) {
     mapWindow.raise()
     if (!floating || event.button !== 0 || windowDrag.current) return
@@ -294,16 +287,12 @@ export function MapPanel({
 
   function dragWindow(event: PointerEvent<HTMLElement>) {
     const start = windowDrag.current
-    if (start?.pointer === event.pointerId) moveOverlay(start.bounds, event.clientX - start.x, event.clientY - start.y)
+    if (start?.pointer === event.pointerId) mapWindow.move(start.bounds, event.clientX - start.x, event.clientY - start.y)
   }
 
   function resizeFrom(start: Bounds, initialSize: MapSize | undefined, dx: number, dy: number) {
     if (overlay) {
-      const maxWidth = document.documentElement.clientWidth - start.left - overlayInset
-      const maxHeight = window.innerHeight - start.top - overlayInset
-      const width = Math.min(maxWidth, Math.max(260, start.width + dx))
-      const height = Math.min(maxHeight, Math.max(220, start.height + dy))
-      setOverlay((current) => current && { ...current, width, height })
+      mapWindow.resize(start, dx, dy)
       return
     }
     const maxWidth = panel.current?.closest('.workspace')?.clientWidth ?? window.innerWidth
@@ -316,11 +305,7 @@ export function MapPanel({
   const style = {
     '--map-width': size?.width === undefined ? undefined : `${size.width}px`,
     '--map-height': size?.height === undefined ? undefined : `${size.height}px`,
-    '--floating-left': overlay && `${overlay.left}px`,
-    '--floating-top': overlay && `${overlay.top}px`,
-    '--floating-width': overlay && `${overlay.width}px`,
-    '--floating-height': overlay && `${overlay.height}px`,
-    '--floating-layer': overlay?.layer,
+    ...mapWindow.style,
   } as CSSProperties
   const waitingText = metrics.some(({ cloud, path }) => cloud || path) ? '当前没有可显示的点云或轨迹'
     : stream.connection === 'connected' ? '等待所选 topic 的点云或轨迹'
@@ -378,7 +363,7 @@ export function MapPanel({
                 const bounds = panel.current?.getBoundingClientRect()
                 if (!bounds || (!dx && !dy)) return
                 event.preventDefault()
-                moveOverlay(bounds, dx, dy)
+                mapWindow.move(bounds, dx, dy)
               }}><span aria-hidden="true">⠿</span></button>
           )}
           <button type="button" className="button quiet icon-button" aria-label="新增 Topic 行"

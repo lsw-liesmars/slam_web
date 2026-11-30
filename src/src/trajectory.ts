@@ -23,6 +23,11 @@ export type Trajectory = {
 export type TrajectoryStyle = { color: string; width: number }
 export const defaultTrajectoryStyle: TrajectoryStyle = { color: '#fff0d5', width: 2.5 }
 
+function normalizeOrientation(x: number, y: number, z: number, w: number): Trajectory['latestOrientation'] {
+  const length = Math.hypot(x, y, z, w)
+  return length > 0 && Number.isFinite(length) ? [x / length, y / length, z / length, w / length] : null
+}
+
 export function decodeTrajectory(message: PathMessage): Trajectory {
   if (!Array.isArray(message.poses)) throw new Error('nav_msgs/Path 缺少 poses')
   const frame = message.header?.frame_id || message.poses[0]?.header?.frame_id || '—'
@@ -42,16 +47,31 @@ export function decodeTrajectory(message: PathMessage): Trajectory {
     positions[count++] = z
     orientation = pose.orientation
   }
-  let latestOrientation: Trajectory['latestOrientation'] = null
-  if (orientation) {
-    const { x, y, z, w } = orientation
-    const components = [x, y, z, w]
-    const length = Math.hypot(...components)
-    if (length > 0 && Number.isFinite(length) && components.every(Number.isFinite)) {
-      latestOrientation = [x / length, y / length, z / length, w / length]
-    }
-  }
+  const latestOrientation = orientation ? normalizeOrientation(orientation.x, orientation.y, orientation.z, orientation.w) : null
   return { frame, poseCount: message.poses.length, positions: positions.subarray(0, count), latestOrientation }
+}
+
+export function decodeTrajectoryTxt(text: string): Trajectory {
+  let frame = '—'
+  let poseCount = 0
+  let latestOrientation: Trajectory['latestOrientation'] = null
+  const positions: number[] = []
+  for (const [line] of text.matchAll(/[^\r\n]+/g)) {
+    const frameComment = /^\s*#\s*frame_id\s+(.+?)\s*$/.exec(line)
+    if (frameComment) frame = frameComment[1]
+    const row = line.split('#', 1)[0].trim()
+    if (!row) continue
+    const values = row.includes(',') ? row.split(',').map((value) => value.trim()) : row.split(/\s+/)
+    if ((values.length !== 3 && values.length !== 8) || values.some((value) => !value)) continue
+    poseCount++
+    const start = values.length === 8 ? 1 : 0
+    const [x, y, z] = values.slice(start, start + 3).map((value) => Math.fround(Number(value)))
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+    positions.push(x, y, z)
+    latestOrientation = start ? normalizeOrientation(Number(values[4]), Number(values[5]), Number(values[6]), Number(values[7])) : null
+  }
+  if (!positions.length) throw new Error('TXT 中没有有效轨迹，请使用 XYZ 或时间戳、XYZ、XYZW 格式')
+  return { frame, poseCount, positions: Float32Array.from(positions), latestOrientation }
 }
 
 export function exportTrajectoryTxt(message: PathMessage, frame: string) {

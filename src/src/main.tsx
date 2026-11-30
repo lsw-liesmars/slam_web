@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { LocalFilePreviews } from './LocalFilePreviews'
 import { makeTopicRow, MapPanel, topicFields, type MapSize, type TopicRow } from './MapPanel'
 import { firstTopic, guessTopicKind, topicPattern, useRosTopics, type TopicKind } from './rosTopics'
 import './styles.css'
@@ -204,6 +205,7 @@ function App() {
           ))}
         </main>
 
+        <LocalFilePreviews />
       </div>
 
       <dialog className="settings-dialog panel" aria-label="ROS 连接设置" ref={connectionDialog}>
