@@ -6,16 +6,33 @@ import { createMapOverlay, useMapWindow, type MapOverlay, type WindowBounds } fr
 
 type Preview = { id: number; files: File[]; initialOverlay: MapOverlay }
 type Adjustment = 'move' | 'resize'
+type WindowDrag = {
+  mode: Adjustment
+  id: number
+  x: number
+  y: number
+  bounds: WindowBounds
+  onSummary: boolean
+  moved: boolean
+}
 const number = new Intl.NumberFormat('zh-CN')
+const summaryDragThreshold = 5
+
+function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
+  return result.kind === 'cloud'
+    ? `点云 ${number.format(result.cloud.storedPoints)} 点`
+    : `轨迹 ${number.format(result.trajectory.positions.length / 3)} 个位姿`
+}
 
 function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClose: () => void }) {
   const { style, raise, move, resize } = useMapWindow(initialOverlay)
   const panel = useRef<HTMLElement>(null)
-  const drag = useRef<{ mode: Adjustment; id: number; x: number; y: number; bounds: WindowBounds } | null>(null)
+  const drag = useRef<WindowDrag | null>(null)
+  const suppressSummaryClick = useRef(false)
   const [bev, setBev] = useState(false)
   const [grid, setGrid] = useState(true)
   const [results, setResults] = useState<FilePreviewResult[] | null>(null)
-  const title = files.length === 1 ? files[0].name : `本地文件预览（${files.length} 个文件）`
+  const title = files.map(({ name }) => name).join('、')
 
   useEffect(() => {
     let worker: Worker | undefined
@@ -52,18 +69,41 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
   }, [results])
   const hasData = clouds.length > 0 || paths.length > 0
 
-  function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment) {
+  function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment, summary?: HTMLElement) {
     const bounds = panel.current?.getBoundingClientRect()
     if (!bounds || event.button !== 0 || drag.current) return
-    drag.current = { mode, id: event.pointerId, x: event.clientX, y: event.clientY, bounds }
-    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = {
+      mode, id: event.pointerId, x: event.clientX, y: event.clientY, bounds,
+      onSummary: Boolean(summary), moved: false,
+    }
+    const handle = summary ?? event.currentTarget
+    handle.setPointerCapture(event.pointerId)
+  }
+
+  function startFooterDrag(event: PointerEvent<HTMLElement>) {
+    const target = event.target as HTMLElement
+    if (target.closest('button, input, label')) return
+    const summary = target.closest('summary')
+    if (summary && event.button === 0 && !drag.current) suppressSummaryClick.current = false
+    startDrag(event, 'move', summary ?? undefined)
   }
 
   function dragWindow(event: PointerEvent<HTMLElement>) {
     const start = drag.current
     if (start?.id !== event.pointerId) return
+    const dx = event.clientX - start.x
+    const dy = event.clientY - start.y
+    if (start.onSummary && !start.moved) {
+      if (Math.hypot(dx, dy) < summaryDragThreshold) return
+      start.moved = true
+      suppressSummaryClick.current = true
+    }
     const adjust = start.mode === 'move' ? move : resize
-    adjust(start.bounds, event.clientX - start.x, event.clientY - start.y)
+    adjust(start.bounds, dx, dy)
+  }
+
+  function finishDrag(event: PointerEvent<HTMLElement>) {
+    if (drag.current?.id === event.pointerId) drag.current = null
   }
 
   function adjustWithKey(event: KeyboardEvent<HTMLButtonElement>, mode: Adjustment) {
@@ -78,11 +118,9 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
 
   return (
     <section ref={panel} className="panel map-card map-overlay file-preview" style={style}
-      data-docked="false" aria-label={files.length === 1 ? `本地文件预览 ${title}` : title}
+      data-docked="false" aria-label={`本地文件预览 ${title}`}
       onPointerDownCapture={raise} onFocusCapture={raise} onPointerMove={dragWindow}
-      onLostPointerCapture={(event) => {
-        if (drag.current?.id === event.pointerId) drag.current = null
-      }}>
+      onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}>
       <header className="file-preview-header" onPointerDown={(event) => {
         if (!(event.target as HTMLElement).closest('button, label')) startDrag(event, 'move')
       }}>
@@ -108,22 +146,33 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
           <div role="status">{results ? '没有可预览的数据' : '正在读取文件…'}</div>
         </div>
       )}
-      {results && (
-        <ul className="file-preview-list" aria-label="文件读取结果">
-          {results.map((result, index) => (
-            <li key={index}>
-              <span className="preview-file-name" title={result.name}>{result.name}</span>
-              {result.kind === 'error' && <span className="preview-file-error" role="alert">{result.message}</span>}
-              {result.kind === 'path' && <span>轨迹 {number.format(result.trajectory.positions.length / 3)} 个位姿</span>}
-              {result.kind === 'cloud' && <span>点云 {number.format(result.cloud.positions.length / 3)} / {number.format(result.cloud.storedPoints)} 点</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      <footer className="resize-strip">
-        <button className="resize-handle" type="button" aria-label="调整文件预览大小"
-          title="拖动或用方向键调整宽高"
-          onPointerDown={(event) => startDrag(event, 'resize')} onKeyDown={(event) => adjustWithKey(event, 'resize')} />
+      <footer className="file-preview-footer" onPointerDown={startFooterDrag}>
+        {results && (
+          <ul className="file-preview-list" aria-label="文件读取结果">
+            {results.map((result, index) => (
+              <li key={index} title={files.length > 1 ? result.name : undefined}>
+                {result.kind === 'error' ? (
+                  <span className="preview-file-error" role="alert"
+                    aria-label={`${result.name}，${result.message}`}>{result.message}</span>
+                ) : (
+                  <details>
+                    <summary onClick={(event) => {
+                      if (event.detail > 0 && suppressSummaryClick.current) event.preventDefault()
+                    }}>{previewCount(result)}</summary>
+                    <input className="compact-control preview-folder-path" type="text" spellCheck={false}
+                      aria-label={`${result.name} 的文件夹路径`} placeholder="粘贴文件夹路径"
+                      defaultValue={files[index].webkitRelativePath?.split('/').slice(0, -1).join('/')} />
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="resize-strip">
+          <button className="resize-handle" type="button" aria-label="调整文件预览大小"
+            title="拖动或用方向键调整宽高"
+            onPointerDown={(event) => startDrag(event, 'resize')} onKeyDown={(event) => adjustWithKey(event, 'resize')} />
+        </div>
       </footer>
     </section>
   )
