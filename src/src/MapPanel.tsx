@@ -382,7 +382,7 @@ export function MapPanel({
 
       {firstTopic ? (
         <CloudViewport ref={viewport} clouds={cloudLayers} paths={pathLayers} bev={bev} gridVisible={grid}
-          waitingText={stream.errors[''] || waitingText}>
+          floatingPosition={overlay} waitingText={stream.errors[''] || waitingText}>
           {metrics.some(({ kind }) => kind === 'cloud') && (
             <div className="viewport-stats">
               <span title="当前地图实际绘制的点数">当前地图点云 {number.format(displayedPoints)} 点</span>

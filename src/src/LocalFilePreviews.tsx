@@ -22,7 +22,7 @@ function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
 }
 
 function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClose: () => void }) {
-  const { style, raise, move, resize } = useMapWindow(initialOverlay)
+  const { overlay, style, raise, move, resize } = useMapWindow(initialOverlay)
   const panel = useRef<HTMLElement>(null)
   const drag = useRef<WindowDrag | null>(null)
   const [bev, setBev] = useState(false)
@@ -117,7 +117,8 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
         </div>
       </header>
       {hasData ? (
-        <CloudViewport clouds={clouds} paths={paths} bev={bev} gridVisible={grid} waitingText="" />
+        <CloudViewport clouds={clouds} paths={paths} bev={bev} gridVisible={grid}
+          floatingPosition={overlay} waitingText="" />
       ) : (
         <div className="viewport empty-viewport">
           <div role="status">{results ? '没有可预览的数据' : '正在读取文件…'}</div>

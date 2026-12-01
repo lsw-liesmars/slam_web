@@ -30,6 +30,7 @@ type ViewportProps = {
   paths: PathLayer[]
   bev: boolean
   gridVisible: boolean
+  floatingPosition?: { left: number; top: number } | null
   waitingText: string
   children?: React.ReactNode
 }
@@ -43,6 +44,7 @@ type Scene = CloudViewportHandle & {
   updateLayers: (clouds: CloudLayer[], paths: PathLayer[]) => void
   setBev: (enabled: boolean) => void
   showGrid: (visible: boolean) => void
+  showControlsHint: () => void
 }
 
 type ViewState = {
@@ -54,13 +56,18 @@ type ViewState = {
 
 const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
+const controlsHintIdleMs = 700
 
 export function CloudViewport({
-  ref, clouds, paths, bev, gridVisible, waitingText, children,
+  ref, clouds, paths, bev, gridVisible, floatingPosition, waitingText, children,
 }: ViewportProps) {
   const container = useRef<HTMLDivElement>(null)
   const scene = useRef<Scene | null>(null)
   const [error, setError] = useState('')
+  const [controlsHintVisible, setControlsHintVisible] = useState(false)
+  const left = floatingPosition?.left
+  const top = floatingPosition?.top
+  const previousPosition = useRef({ left, top })
 
   useImperativeHandle(ref, () => ({
     async captureImage() {
@@ -102,9 +109,11 @@ export function CloudViewport({
     let controls = new OrbitControls(camera, canvas)
     let aspect = 1
     let moved = false
+    let orbitActive = false
+    let viewportWidth = 0
+    let viewportHeight = 0
     const views = new Map<THREE.Camera, ViewState>()
     let rotationDrag: { pointerId: number; x: number } | null = null
-    const markMoved = () => { moved = true }
     const cloudObjects = new Map<string, CloudObject>()
     const pathObjects = new Map<string, PathObject>()
     const bounds = new THREE.Box3()
@@ -144,6 +153,29 @@ export function CloudViewport({
         drawFrame()
       })
     }
+
+    let hintTimeout: number | undefined
+    const showControlsHint = () => {
+      if (hintTimeout === undefined) setControlsHintVisible(true)
+      window.clearTimeout(hintTimeout)
+      hintTimeout = window.setTimeout(() => {
+        hintTimeout = undefined
+        setControlsHintVisible(false)
+      }, controlsHintIdleMs)
+    }
+
+    const listenToControls = () => {
+      controls.addEventListener('start', () => {
+        orbitActive = true
+        moved = true
+      })
+      controls.addEventListener('end', () => { orbitActive = false })
+      controls.addEventListener('change', () => {
+        if (orbitActive) showControlsHint()
+        render()
+      })
+    }
+
     const stopRotation = () => {
       if (!rotationDrag) return
       const { pointerId } = rotationDrag
@@ -173,7 +205,8 @@ export function CloudViewport({
       // Roll around Z while keeping the camera directly above the target.
       overhead.up.applyAxisAngle(vertical, angle).normalize()
       overhead.lookAt(controls.target)
-      markMoved()
+      moved = true
+      showControlsHint()
       render()
     }
 
@@ -228,6 +261,7 @@ export function CloudViewport({
       const next = enabled ? overhead : perspective
       if (camera === next) return
       stopRotation()
+      orbitActive = false
       views.set(camera, {
         position: camera.position.clone(),
         target: controls.target.clone(),
@@ -245,8 +279,8 @@ export function CloudViewport({
         controls.maxZoom = 100
       }
       canvas.setAttribute('aria-label', enabled ? '可旋转、平移和缩放的 BEV 点云与轨迹' : '可旋转、平移和缩放的三维点云与轨迹')
-      controls.addEventListener('change', render)
-      controls.addEventListener('start', markMoved)
+      listenToControls()
+      showControlsHint()
       const saved = views.get(camera)
       if (!saved?.moved) {
         fit()
@@ -262,7 +296,10 @@ export function CloudViewport({
 
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = element
-      if (!width || !height) return
+      if (!width || !height || (width === viewportWidth && height === viewportHeight)) return
+      if (viewportWidth && viewportHeight) showControlsHint()
+      viewportWidth = width
+      viewportHeight = height
       renderer.setSize(width, height)
       aspect = width / height
       perspective.aspect = aspect
@@ -407,6 +444,7 @@ export function CloudViewport({
     scene.current = {
       updateLayers,
       setBev,
+      showControlsHint,
       showGrid: (visible) => { grid.visible = visible; render() },
       captureImage: () => new Promise<Blob>((resolve, reject) => {
         if (renderer.getContext().isContextLost() || !canvas.width || !canvas.height) {
@@ -421,8 +459,7 @@ export function CloudViewport({
         }, 'image/png')
       }),
     }
-    controls.addEventListener('change', render)
-    controls.addEventListener('start', markMoved)
+    listenToControls()
     controls.update()
     const observer = new ResizeObserver(resize)
     observer.observe(element)
@@ -434,6 +471,7 @@ export function CloudViewport({
     return () => {
       scene.current = null
       observer.disconnect()
+      window.clearTimeout(hintTimeout)
       if (frame !== null) cancelAnimationFrame(frame)
       stopRotation()
       canvas.removeEventListener('pointerdown', startRotation, true)
@@ -463,6 +501,13 @@ export function CloudViewport({
     scene.current?.setBev(bev)
   }, [bev])
 
+  useEffect(() => {
+    const previous = previousPosition.current
+    if (previous.left === left && previous.top === top) return
+    previousPosition.current = { left, top }
+    scene.current?.showControlsHint()
+  }, [left, top])
+
   const placeholder = error || (!clouds.some(({ visiblePoints }) => visiblePoints > 0) && !paths.length && waitingText)
   return (
     <div className="viewport">
@@ -474,10 +519,9 @@ export function CloudViewport({
           {placeholder}
         </div>
       )}
-      <div className="viewport-axes" aria-label="坐标轴标记">
-        {bev ? <span>XY 俯视</span> : <><span>X</span><span>Y</span><span>Z ↑</span></>}
-      </div>
-      <p className="viewport-hint">{bev ? '左键平移 · 右键旋转 · 滚轮缩放' : '左键旋转 · 右键平移 · 滚轮缩放'}</p>
+      {controlsHintVisible && (
+        <p className="viewport-hint">{bev ? '左键平移 · 右键旋转 · 滚轮缩放' : '左键旋转 · 右键平移 · 滚轮缩放'}</p>
+      )}
     </div>
   )
 }
