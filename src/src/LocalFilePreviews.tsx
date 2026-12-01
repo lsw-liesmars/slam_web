@@ -12,11 +12,8 @@ type WindowDrag = {
   x: number
   y: number
   bounds: WindowBounds
-  onSummary: boolean
-  moved: boolean
 }
 const number = new Intl.NumberFormat('zh-CN')
-const summaryDragThreshold = 5
 
 function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
   return result.kind === 'cloud'
@@ -28,7 +25,6 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
   const { style, raise, move, resize } = useMapWindow(initialOverlay)
   const panel = useRef<HTMLElement>(null)
   const drag = useRef<WindowDrag | null>(null)
-  const suppressSummaryClick = useRef(false)
   const [bev, setBev] = useState(false)
   const [grid, setGrid] = useState(true)
   const [results, setResults] = useState<FilePreviewResult[] | null>(null)
@@ -69,37 +65,18 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
   }, [results])
   const hasData = clouds.length > 0 || paths.length > 0
 
-  function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment, summary?: HTMLElement) {
+  function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment) {
     const bounds = panel.current?.getBoundingClientRect()
     if (!bounds || event.button !== 0 || drag.current) return
-    drag.current = {
-      mode, id: event.pointerId, x: event.clientX, y: event.clientY, bounds,
-      onSummary: Boolean(summary), moved: false,
-    }
-    const handle = summary ?? event.currentTarget
-    handle.setPointerCapture(event.pointerId)
-  }
-
-  function startFooterDrag(event: PointerEvent<HTMLElement>) {
-    const target = event.target as HTMLElement
-    if (target.closest('button, input, label')) return
-    const summary = target.closest('summary')
-    if (summary && event.button === 0 && !drag.current) suppressSummaryClick.current = false
-    startDrag(event, 'move', summary ?? undefined)
+    drag.current = { mode, id: event.pointerId, x: event.clientX, y: event.clientY, bounds }
+    event.currentTarget.setPointerCapture(event.pointerId)
   }
 
   function dragWindow(event: PointerEvent<HTMLElement>) {
     const start = drag.current
     if (start?.id !== event.pointerId) return
-    const dx = event.clientX - start.x
-    const dy = event.clientY - start.y
-    if (start.onSummary && !start.moved) {
-      if (Math.hypot(dx, dy) < summaryDragThreshold) return
-      start.moved = true
-      suppressSummaryClick.current = true
-    }
     const adjust = start.mode === 'move' ? move : resize
-    adjust(start.bounds, dx, dy)
+    adjust(start.bounds, event.clientX - start.x, event.clientY - start.y)
   }
 
   function finishDrag(event: PointerEvent<HTMLElement>) {
@@ -146,7 +123,9 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
           <div role="status">{results ? '没有可预览的数据' : '正在读取文件…'}</div>
         </div>
       )}
-      <footer className="file-preview-footer" onPointerDown={startFooterDrag}>
+      <footer className="file-preview-footer" onPointerDown={(event) => {
+        if (!(event.target as HTMLElement).closest('button, input')) startDrag(event, 'move')
+      }}>
         {results && (
           <ul className="file-preview-list" aria-label="文件读取结果">
             {results.map((result, index) => (
@@ -155,14 +134,13 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
                   <span className="preview-file-error" role="alert"
                     aria-label={`${result.name}，${result.message}`}>{result.message}</span>
                 ) : (
-                  <details>
-                    <summary onClick={(event) => {
-                      if (event.detail > 0 && suppressSummaryClick.current) event.preventDefault()
-                    }}>{previewCount(result)}</summary>
-                    <input className="compact-control preview-folder-path" type="text" spellCheck={false}
-                      aria-label={`${result.name} 的文件夹路径`} placeholder="粘贴文件夹路径"
-                      defaultValue={files[index].webkitRelativePath?.split('/').slice(0, -1).join('/')} />
-                  </details>
+                  <>
+                    <div className="preview-file-count">{previewCount(result)}</div>
+                    {result.kind === 'path' && (
+                      <input className="compact-control preview-note" type="text"
+                        aria-label={`${result.name} 的提示`} placeholder="输入提示" />
+                    )}
+                  </>
                 )}
               </li>
             ))}
