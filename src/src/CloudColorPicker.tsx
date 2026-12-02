@@ -31,11 +31,15 @@ export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
   const [heights, setHeights] = useState<[string, string]>([String(value.heights[0]), String(value.heights[1])])
   const [error, setError] = useState('')
 
+  function selectMode(next: CloudColor['mode']) {
+    setMode(next)
+    setError('')
+  }
+
   function open() {
-    setMode(value.mode)
+    selectMode(value.mode)
     setSolid(value.solid)
     setHeights([String(value.heights[0]), String(value.heights[1])])
-    setError('')
     dialog.current?.showModal()
   }
 
@@ -76,46 +80,45 @@ export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
         点云颜色
       </button>
       <dialog className="settings-dialog panel" ref={dialog} aria-label="点云颜色">
-        <form onSubmit={apply}>
+        <form onSubmit={apply} noValidate>
           <header className="dialog-header">
             <h2>点云颜色</h2>
             <button className="button quiet icon-button" type="button" aria-label="关闭调色盘" onClick={() => dialog.current?.close()}>×</button>
           </header>
-          <div className="color-modes" role="group" aria-label="配色方式">
-            <button className="button quiet" type="button" aria-pressed={mode === 'height'} onClick={() => { setError(''); setMode('height') }}>
-              Z 高度
-            </button>
-            <button className="button quiet" type="button" aria-pressed={mode === 'solid'} onClick={() => { setError(''); setMode('solid') }}>
+          <div className="cloud-color-section">
+            <label className="cloud-color-mode">
+              <input type="radio" name="cloud-color-mode" checked={mode === 'solid'} onChange={() => selectMode('solid')} />
               固定颜色
-            </button>
-          </div>
-          {mode === 'height' ? (
-            <div>
-              <section className="height-legend" aria-label="Z 高度色带">
-                <div className="height-legend-heading">Z 高度 <span>m</span></div>
-                <div className="height-ramp" style={{ background: heightRamp }} />
-                <div className="height-labels">
-                  <span>≤ {heights[0] || '—'}</span>
-                  <span>≥ {heights[1] || '—'}</span>
-                </div>
-              </section>
-              <div className="height-fields">
-                {['最小值（m）', '最大值（m）'].map((label, index) => (
-                  <label key={label}>
-                    {label}
-                    <input className="compact-control" type="number" step="any" value={heights[index]}
-                      onChange={(event) => {
-                        const entry = event.currentTarget.value
-                        setHeights((current) => index === 0 ? [entry, current[1]] : [current[0], entry])
-                      }} />
-                  </label>
-                ))}
-              </div>
-            </div>
-          ) : (
+            </label>
             <ColorPalette value={solid} fallback={value.solid}
-              onChange={(next) => { setSolid(next); setError('') }} />
-          )}
+              onChange={(next) => { setSolid(next); selectMode('solid') }} />
+          </div>
+          <div className="cloud-color-section">
+            <label className="cloud-color-mode">
+              <input type="radio" name="cloud-color-mode" checked={mode === 'height'} onChange={() => selectMode('height')} />
+              Z 高度
+            </label>
+            <section className="height-legend" aria-label="Z 高度色带">
+              <div className="height-ramp" style={{ background: heightRamp }} />
+              <div className="height-labels">
+                <span>≤ {heights[0] || '—'} m</span>
+                <span>≥ {heights[1] || '—'} m</span>
+              </div>
+            </section>
+            <div className="height-fields">
+              {['最小值（m）', '最大值（m）'].map((label, index) => (
+                <label key={label}>
+                  {label}
+                  <input className="compact-control" type="number" step="any" value={heights[index]}
+                    onChange={(event) => {
+                      const entry = event.currentTarget.value
+                      setHeights((current) => index === 0 ? [entry, current[1]] : [current[0], entry])
+                      selectMode('height')
+                    }} />
+                </label>
+              ))}
+            </div>
+          </div>
           {error && <p className="error" role="alert">{error}</p>}
           <footer className="dialog-actions">
             <button className="button quiet" type="button" onClick={() => dialog.current?.close()}>取消</button>

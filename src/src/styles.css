@@ -170,11 +170,8 @@ h2, p { margin: 0; }
   margin-bottom: 12px; padding: 9px 10px;
   border: 1px solid #2e3c50; border-radius: 7px; background: #101826;
 }
-.height-legend-heading, .height-labels { display: flex; justify-content: space-between; gap: 7px; }
-.height-legend-heading { color: #dce8f5; font-size: 13px; }
-.height-legend-heading span { color: var(--muted); font-family: var(--mono); }
-.height-ramp { height: 7px; margin-top: 7px; border-radius: 3px; }
-.height-labels { margin-top: 4px; color: #c4d3e5; font: 12px var(--mono); }
+.height-ramp { height: 7px; border-radius: 3px; }
+.height-labels { display: flex; justify-content: space-between; gap: 7px; margin-top: 4px; color: #c4d3e5; font: 12px var(--mono); }
 .height-labels span { min-width: 0; overflow-wrap: anywhere; }
 
 .viewport-stats {
@@ -195,9 +192,9 @@ h2, p { margin: 0; }
 .limit-control select, .custom-point-limit { padding-block: 2px; font-size: 12px; }
 .custom-point-limit { width: 100px; font-family: var(--mono); }
 .frame-control input { width: 120px; padding-block: 3px; font: 12px var(--mono); }
-.point-size input[type="number"] { width: 54px; font-family: var(--mono); }
+.point-size input[type="number"] { width: 68px; font-family: var(--mono); }
 .point-size input[type="range"] { width: clamp(55px, 7vw, 105px); margin: 0; accent-color: var(--accent); }
-input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
+input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); margin: 0; }
 .path-swatch { width: 11px; height: 3px; border-radius: 2px; }
 .color-sample { width: 14px; height: 14px; border: 1px solid #abb8cc70; border-radius: 3px; }
 .map-card > .map-details-list { flex-shrink: 1; min-height: 0; max-height: 33%; overflow: auto; }
@@ -238,7 +235,9 @@ input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .trajectory-width label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
 .trajectory-width input[type="number"] { width: 92px; font-family: var(--mono); }
 .trajectory-width input[type="range"] { flex: 1 1 100px; min-width: 0; height: 24px; margin: 0; accent-color: var(--accent); }
-.color-modes { display: flex; flex-wrap: wrap; gap: 7px; margin-block: 12px; }
+.cloud-color-section { margin-top: 12px; }
+.cloud-color-section + .cloud-color-section { border-top: 1px solid var(--line); padding-top: 12px; }
+.cloud-color-mode { display: flex; align-items: center; gap: 6px; width: fit-content; margin-bottom: 8px; font-size: 13px; cursor: pointer; }
 .color-palette { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
 .swatch {
   position: relative; min-width: 0; height: clamp(24px, 6vw, 30px);
