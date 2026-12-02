@@ -223,7 +223,7 @@ export function LocalFilePreviews() {
       ))}
       {over && (
         <div className="file-drop-overlay" aria-hidden="true">
-          <div>松开以预览 .pcd 点云或 .txt 轨迹</div>
+          <div>松开以预览 .pcd、.ply 点云或 .txt 轨迹</div>
         </div>
       )}
     </>
