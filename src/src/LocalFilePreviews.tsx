@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { CloudColorPicker, defaultCloudColor, type CloudColor } from './CloudColorPicker'
 import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
-import type { FilePreviewResult } from './filePreviewWorker'
-import { defaultTrajectoryStyle } from './trajectory'
+import type { FilePreviewRequest, FilePreviewResult, FilePreviewUpdate } from './filePreviewWorker'
+import { PointSizeControl } from './PointSizeControl'
+import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
+import { TrajectoryStylePicker } from './TrajectoryStylePicker'
 import { createMapOverlay, useMapWindow, type MapOverlay, type WindowBounds } from './useMapWindow'
 
 type Preview = { id: number; files: File[]; initialOverlay: MapOverlay }
+type DropTarget = number | 'page'
+type CloudStyle = { color: CloudColor; pointSize: number }
 type Adjustment = 'move' | 'resize'
 type WindowDrag = {
   mode: Adjustment
@@ -14,6 +19,7 @@ type WindowDrag = {
   bounds: WindowBounds
 }
 const number = new Intl.NumberFormat('zh-CN')
+const defaultCloudStyle: CloudStyle = { color: defaultCloudColor, pointSize: 1 }
 
 function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
   return result.kind === 'cloud'
@@ -21,49 +27,126 @@ function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
     : `轨迹 ${number.format(result.trajectory.positions.length / 3)} 个位姿`
 }
 
-function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClose: () => void }) {
+function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Preview & {
+  dragOver: boolean; onClose: () => void
+}) {
   const { overlay, style, raise, move, resize } = useMapWindow(initialOverlay)
   const panel = useRef<HTMLElement>(null)
   const drag = useRef<WindowDrag | null>(null)
+  const worker = useRef<Worker | null>(null)
+  const sentFiles = useRef(0)
   const [bev, setBev] = useState(false)
   const [grid, setGrid] = useState(true)
-  const [results, setResults] = useState<FilePreviewResult[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [results, setResults] = useState<Record<number, FilePreviewResult>>({})
+  const [cloudStyles, setCloudStyles] = useState<Record<number, CloudStyle>>({})
+  const [pathStyles, setPathStyles] = useState<Record<number, TrajectoryStyle>>({})
   const title = files.map(({ name }) => name).join('、')
 
   useEffect(() => {
-    let worker: Worker | undefined
+    let instance: Worker | undefined
     const fail = () => {
-      worker?.terminate()
-      setResults(files.map(({ name }) => ({ kind: 'error', name, message: '无法读取文件，请重试' })))
+      instance?.terminate()
+      worker.current = null
+      setFailed(true)
     }
     try {
-      worker = new Worker(new URL('./filePreviewWorker.ts', import.meta.url), { type: 'module' })
-      worker.onmessage = ({ data }: MessageEvent<FilePreviewResult[]>) => {
-        setResults(data)
-        worker?.terminate()
+      instance = new Worker(new URL('./filePreviewWorker.ts', import.meta.url), { type: 'module' })
+      worker.current = instance
+      instance.onmessage = ({ data }: MessageEvent<FilePreviewUpdate[]>) => {
+        setResults((previous) => {
+          const next = { ...previous }
+          for (const { index, result } of data) next[index] = result
+          return next
+        })
       }
-      worker.onerror = fail
-      worker.onmessageerror = fail
-      worker.postMessage(files)
+      instance.onerror = fail
+      instance.onmessageerror = fail
     } catch {
       fail()
     }
-    return () => worker?.terminate()
+    return () => {
+      instance?.terminate()
+      worker.current = null
+      sentFiles.current = 0
+    }
+  }, [])
+
+  useEffect(() => {
+    const offset = sentFiles.current
+    if (!worker.current || offset === files.length) return
+    try {
+      worker.current.postMessage({ type: 'append', offset, files: files.slice(offset) } satisfies FilePreviewRequest)
+      sentFiles.current = files.length
+      setFailed(false)
+    } catch {
+      setFailed(true)
+    }
   }, [files])
 
-  const { clouds, paths } = useMemo(() => {
+  const { clouds, paths, cloudIndices, pathIndices } = useMemo(() => {
     const clouds: CloudLayer[] = []
     const paths: PathLayer[] = []
-    results?.forEach((result, index) => {
-      const topic = String(index)
-      if (result.kind === 'cloud') clouds.push({
-        topic, cloud: result.cloud, visiblePoints: result.cloud.positions.length / 3, solidColor: null, pointSize: 1,
-      })
-      if (result.kind === 'path') paths.push({ topic, trajectory: result.trajectory, style: defaultTrajectoryStyle })
-    })
-    return { clouds, paths }
-  }, [results])
+    const cloudIndices: number[] = []
+    const pathIndices: number[] = []
+    for (const [topic, result] of Object.entries(results)) {
+      const index = Number(topic)
+      if (result.kind === 'cloud') {
+        const { color, pointSize } = cloudStyles[index] ?? defaultCloudStyle
+        clouds.push({
+          topic, cloud: result.cloud, visiblePoints: result.cloud.positions.length / 3, pointSize,
+          solidColor: color.mode === 'solid' ? color.solid : null,
+        })
+        cloudIndices.push(index)
+      }
+      if (result.kind === 'path') {
+        paths.push({ topic, trajectory: result.trajectory, style: pathStyles[index] ?? defaultTrajectoryStyle })
+        pathIndices.push(index)
+      }
+    }
+    return { clouds, paths, cloudIndices, pathIndices }
+  }, [results, cloudStyles, pathStyles])
   const hasData = clouds.length > 0 || paths.length > 0
+  const loading = !failed && files.some((_, index) => !results[index])
+
+  function changeCloudStyles(indices: number[], change: (style: CloudStyle) => CloudStyle) {
+    setCloudStyles((current) => {
+      const next = { ...current }
+      for (const index of indices) next[index] = change(current[index] ?? defaultCloudStyle)
+      return next
+    })
+  }
+
+  function changeCloudColor(indices: number[], color: CloudColor) {
+    const changes = color.mode === 'solid' ? { mode: color.mode, solid: color.solid } : { mode: color.mode, heights: color.heights }
+    changeCloudStyles(indices, (style) => ({ ...style, color: { ...style.color, ...changes } }))
+    if (color.mode === 'height') {
+      worker.current?.postMessage({ type: 'heights', indices, heights: color.heights } satisfies FilePreviewRequest)
+    }
+  }
+
+  function cloudControls(indices: number[]) {
+    const { color, pointSize } = cloudStyles[indices[0]] ?? defaultCloudStyle
+    return (
+      <div className="preview-style-controls">
+        <CloudColorPicker value={color} saveHeightLimits={false} onChange={(color) => changeCloudColor(indices, color)} />
+        <PointSizeControl value={pointSize}
+          onChange={(pointSize) => changeCloudStyles(indices, (style) => ({ ...style, pointSize }))} />
+      </div>
+    )
+  }
+
+  function pathControls(indices: number[]) {
+    return (
+      <TrajectoryStylePicker value={pathStyles[indices[0]] ?? defaultTrajectoryStyle} onChange={(style) => {
+        setPathStyles((current) => {
+          const next = { ...current }
+          for (const index of indices) next[index] = style
+          return next
+        })
+      }} />
+    )
+  }
 
   function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment) {
     const bounds = panel.current?.getBoundingClientRect()
@@ -95,7 +178,7 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
 
   return (
     <section ref={panel} className="panel map-card map-overlay file-preview" style={style}
-      data-docked="false" aria-label={`本地文件预览 ${title}`}
+      data-docked="false" data-file-preview-id={id} aria-label={`本地文件预览 ${title}`}
       onPointerDownCapture={raise} onFocusCapture={raise} onPointerMove={dragWindow}
       onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}>
       <header className="file-preview-header" onPointerDown={(event) => {
@@ -121,38 +204,54 @@ function FilePreviewPanel({ files, initialOverlay, onClose }: Preview & { onClos
           floatingPosition={overlay} waitingText="" />
       ) : (
         <div className="viewport empty-viewport">
-          <div role="status">{results ? '没有可预览的数据' : '正在读取文件…'}</div>
+          <div role="status">{loading ? '正在读取文件…' : '没有可预览的数据'}</div>
         </div>
       )}
       <footer className="file-preview-footer" onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('button, input')) startDrag(event, 'move')
+        if (!(event.target as HTMLElement).closest('button, input, label, summary, dialog')) startDrag(event, 'move')
       }}>
-        {results && (
+        <div className="file-preview-details">
+          {(cloudIndices.length > 1 || pathIndices.length > 1) && (
+            <details className="preview-bulk-style">
+              <summary>批量样式</summary>
+              <div className="preview-style-controls">
+                {cloudIndices.length > 1 && cloudControls(cloudIndices)}
+                {pathIndices.length > 1 && pathControls(pathIndices)}
+              </div>
+            </details>
+          )}
           <ul className="file-preview-list" aria-label="文件读取结果">
-            {results.map((result, index) => (
-              <li key={index} title={files.length > 1 ? result.name : undefined}>
-                {result.kind === 'error' ? (
-                  <span className="preview-file-error" role="alert"
-                    aria-label={`${result.name}，${result.message}`}>{result.message}</span>
-                ) : (
-                  <>
-                    <div className="preview-file-count">{previewCount(result)}</div>
-                    {result.kind === 'path' && (
-                      <input className="compact-control preview-note" type="text"
-                        aria-label={`${result.name} 的提示`} placeholder="输入提示" />
-                    )}
-                  </>
-                )}
-              </li>
-            ))}
+            {files.map(({ name }, index) => {
+              const result = results[index]
+              const error = result?.kind === 'error' ? result.message : !result && failed ? '无法读取文件，请重试' : ''
+              return (
+                <li key={index} aria-label={name}>
+                  <div className="preview-file-row">
+                    <div className="preview-file-info">
+                      <div className="preview-file-name" title={name}>{name}</div>
+                      {error && <div className="preview-file-error" role="alert" aria-label={`${name}，${error}`}>{error}</div>}
+                      {!result && !error && <div role="status">正在读取…</div>}
+                      {result && result.kind !== 'error' && <div className="preview-file-count">{previewCount(result)}</div>}
+                    </div>
+                    {result?.kind === 'cloud' && cloudControls([index])}
+                    {result?.kind === 'path' && pathControls([index])}
+                  </div>
+                  {result?.kind === 'path' && (
+                    <input className="compact-control preview-note" type="text"
+                      aria-label={`${name} 的提示`} placeholder="输入提示" />
+                  )}
+                </li>
+              )
+            })}
           </ul>
-        )}
+        </div>
         <div className="resize-strip">
           <button className="resize-handle" type="button" aria-label="调整文件预览大小"
             title="拖动或用方向键调整宽高"
             onPointerDown={(event) => startDrag(event, 'resize')} onKeyDown={(event) => adjustWithKey(event, 'resize')} />
         </div>
       </footer>
+      {dragOver && <div className="file-drop-overlay" aria-hidden="true"><div>松开以添加到此浮窗</div></div>}
     </section>
   )
 }
@@ -161,22 +260,27 @@ function isFileDrag(event: DragEvent) {
   return event.dataTransfer?.types.includes('Files')
 }
 
+function dropTarget(event: DragEvent): DropTarget {
+  const panel = event.target instanceof Element && event.target.closest<HTMLElement>('[data-file-preview-id]')
+  return panel ? Number(panel.dataset.filePreviewId) : 'page'
+}
+
 export function LocalFilePreviews() {
   const [previews, setPreviews] = useState<Preview[]>([])
-  const [over, setOver] = useState(false)
+  const [over, setOver] = useState<DropTarget | null>(null)
   const nextId = useRef(0)
 
   useEffect(() => {
     let depth = 0
     function reset() {
       depth = 0
-      setOver(false)
+      setOver(null)
     }
     function enter(event: DragEvent) {
       if (!isFileDrag(event)) return
       event.preventDefault()
       depth++
-      setOver(true)
+      setOver(dropTarget(event))
     }
     function leave(event: DragEvent) {
       if (!isFileDrag(event)) return
@@ -186,7 +290,7 @@ export function LocalFilePreviews() {
       if (!isFileDrag(event)) return
       event.preventDefault()
       event.dataTransfer!.dropEffect = 'copy'
-      setOver(true)
+      setOver(dropTarget(event))
     }
     function drop(event: DragEvent) {
       const files = Array.from(event.dataTransfer?.files ?? [])
@@ -194,6 +298,13 @@ export function LocalFilePreviews() {
       event.preventDefault()
       reset()
       if (!files.length) return
+      const target = dropTarget(event)
+      if (target !== 'page') {
+        setPreviews((current) => current.map((preview) => preview.id === target
+          ? { ...preview, files: [...preview.files, ...files] }
+          : preview))
+        return
+      }
       const width = document.documentElement.clientWidth
       const initialOverlay = createMapOverlay({ left: Math.max(0, (width - 760) / 2), width, height: window.innerHeight })
       const preview = { id: nextId.current++, files, initialOverlay }
@@ -218,10 +329,10 @@ export function LocalFilePreviews() {
   return (
     <>
       {previews.map((preview) => (
-        <FilePreviewPanel key={preview.id} {...preview}
+        <FilePreviewPanel key={preview.id} {...preview} dragOver={over === preview.id}
           onClose={() => setPreviews((current) => current.filter(({ id }) => id !== preview.id))} />
       ))}
-      {over && (
+      {over === 'page' && (
         <div className="file-drop-overlay" aria-hidden="true">
           <div>松开以预览 .pcd、.ply 点云或 .txt 轨迹</div>
         </div>

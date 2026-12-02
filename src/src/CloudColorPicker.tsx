@@ -6,6 +6,7 @@ export type CloudColor = { mode: 'height' | 'solid'; heights: HeightLimits; soli
 
 const heightStorageKey = 'mrdr-z-height'
 const heightRamp = `linear-gradient(90deg, ${heightPalette.join(', ')})`
+export const defaultCloudColor: CloudColor = { mode: 'height', heights: defaultHeightLimits, solid: '#6bb5fa' }
 
 export function initialCloudColor(): CloudColor {
   let heights = defaultHeightLimits
@@ -18,10 +19,12 @@ export function initialCloudColor(): CloudColor {
   } catch {
     // The default range also works when browser storage is unavailable.
   }
-  return { mode: 'height', heights, solid: '#6bb5fa' }
+  return { ...defaultCloudColor, heights }
 }
 
-export function CloudColorPicker({ value, onChange }: { value: CloudColor; onChange: (next: CloudColor) => void }) {
+export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
+  value: CloudColor; onChange: (next: CloudColor) => void; saveHeightLimits?: boolean
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [mode, setMode] = useState(value.mode)
   const [solid, setSolid] = useState(value.solid)
@@ -53,10 +56,12 @@ export function CloudColorPicker({ value, onChange }: { value: CloudColor; onCha
       }
       const limits: HeightLimits = [low, high]
       onChange({ ...value, mode, heights: limits })
-      try {
-        localStorage.setItem(heightStorageKey, JSON.stringify(limits))
-      } catch {
-        // Keep the selected range in memory.
+      if (saveHeightLimits) {
+        try {
+          localStorage.setItem(heightStorageKey, JSON.stringify(limits))
+        } catch {
+          // Keep the selected range in memory.
+        }
       }
     }
     dialog.current?.close()

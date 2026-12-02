@@ -118,11 +118,21 @@ h2, p { margin: 0; }
 .map-card > .file-preview-footer { display: flex; flex-direction: column; max-height: 45%; }
 .file-preview-footer :is(.preview-file-count, .resize-strip) { touch-action: none; user-select: none; }
 .file-preview-footer .resize-strip { flex: none; }
+.file-preview-details { min-height: 0; overflow: auto; padding: 3px 9px; color: var(--muted); font-size: 12px; }
 .file-preview-list {
-  min-height: 0; overflow: auto;
-  list-style: none; margin: 0; padding: 4px 9px; color: var(--muted); font-size: 12px;
+  list-style: none; margin: 0; padding: 0;
 }
-.file-preview-list li { padding: 2px 0; }
+.file-preview-list li { padding-block: 5px; }
+.file-preview-list li + li, .preview-bulk-style { border-top: 1px solid var(--line); }
+.preview-file-row, .preview-style-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.preview-file-info { flex: 1 1 120px; min-width: 0; }
+.preview-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e1ebf8; font-family: var(--mono); }
+.preview-bulk-style { padding-block: 4px; }
+.preview-bulk-style summary { cursor: pointer; width: fit-content; }
+.preview-bulk-style[open] > .preview-style-controls { margin-top: 5px; }
+.preview-style-controls > .button, .preview-file-row > .button { min-height: 26px; padding-block: 2px; font-size: 12px; }
+.preview-style-controls .point-size { white-space: nowrap; }
+.preview-style-controls .point-size input[type="number"] { padding-block: 2px; font-size: 12px; }
 .preview-note { width: 100%; margin-top: 4px; font-size: 12px; cursor: text; }
 .preview-file-error { overflow-wrap: anywhere; color: #ffb1ac; }
 .file-drop-overlay {
@@ -133,6 +143,7 @@ h2, p { margin: 0; }
   padding: 18px 22px; border: 1px dashed var(--accent); border-radius: 12px;
   background: var(--panel); color: var(--accent); font-weight: 620; text-align: center;
 }
+.file-preview > .file-drop-overlay { position: absolute; z-index: 1; }
 
 .viewport {
   position: relative; isolation: isolate; flex: 1 1 0; min-height: 50px; overflow: hidden;

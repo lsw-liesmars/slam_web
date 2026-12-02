@@ -4,6 +4,7 @@ import { CloudViewport, type CloudLayer, type CloudViewportHandle, type PathLaye
 import type { MapSource } from './cloudWorker'
 import { downloadFile } from './downloadFile'
 import { defaultPointLimit, pointLimits } from './pointCloud'
+import { PointSizeControl } from './PointSizeControl'
 import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
@@ -47,8 +48,6 @@ type Drag = Bounds & { x: number; y: number; pointer: number; initialSize: MapSi
 type WindowDrag = { x: number; y: number; pointer: number; bounds: Bounds }
 
 const number = new Intl.NumberFormat('zh-CN')
-const minPointSize = 1
-const maxPointSize = 5
 const manualOption = '__manual__'
 
 function TopicDetails({ topic, controls, children }: { topic: string; controls: ReactNode; children: ReactNode }) {
@@ -65,32 +64,6 @@ function TopicDetails({ topic, controls, children }: { topic: string; controls: 
       </div>
       <div id={bodyId} className="details-body" hidden={!open}>{children}</div>
     </section>
-  )
-}
-
-function PointSizeControl({ value, onChange }: { value: number; onChange: (next: number) => void }) {
-  const [draft, setDraft] = useState<string | null>(null)
-  return (
-    <div className="point-size">
-      <span>点大小</span>
-      <input type="range" aria-label="调整点大小" min={minPointSize} max={maxPointSize} step="0.1"
-          value={value} onChange={(event) => { setDraft(null); onChange(event.currentTarget.valueAsNumber) }} />
-      <input className="compact-control" type="number" aria-label="点大小数值"
-          min={minPointSize} max={maxPointSize} step="0.1" value={draft ?? value}
-          onChange={(event) => {
-            const { value, valueAsNumber } = event.currentTarget
-            setDraft(value)
-            if (valueAsNumber >= minPointSize && valueAsNumber <= maxPointSize) onChange(valueAsNumber)
-          }}
-          onBlur={(event) => {
-            const next = event.currentTarget.valueAsNumber
-            if (Number.isFinite(next)) {
-              onChange(Math.round(Math.min(maxPointSize, Math.max(minPointSize, next)) * 10) / 10)
-            }
-            setDraft(null)
-          }}
-          onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-    </div>
   )
 }
 
