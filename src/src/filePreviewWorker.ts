@@ -1,5 +1,6 @@
 import { CloudBuffer } from './cloudBuffer'
 import { defaultHeightLimits, prepareCloud, type HeightLimits, type RenderCloud } from './cloudRenderData'
+import { parseNpy, parseNpz } from './numpy'
 import { parsePcd } from './pcd'
 import { parsePly } from './ply'
 import { defaultPointLimit } from './pointCloud'
@@ -18,25 +19,27 @@ export type FilePreviewUpdate = { index: number; result: FilePreviewResult }
 
 type CachedCloud = { buffer: CloudBuffer; heights: HeightLimits }
 
-const cloudExtension = /\.(pcd|ply)$/i
+const cloudParsers = new Map([
+  ['pcd', parsePcd], ['ply', parsePly], ['npy', parseNpy], ['npz', parseNpz],
+])
 const clouds = new Map<number, CachedCloud>()
 let pointLimit = defaultPointLimit
 
 async function readPreview(file: File, index: number): Promise<FilePreviewResult | undefined> {
   try {
-    const extension = cloudExtension.exec(file.name)?.[1]?.toLowerCase()
-    if (extension) {
-      const data = await file.arrayBuffer()
-      const points = extension === 'ply' ? parsePly(data) : parsePcd(data)
+    const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? ''
+    const parseCloud = cloudParsers.get(extension)
+    if (parseCloud) {
+      const points = parseCloud(await file.arrayBuffer())
       const buffer = new CloudBuffer()
       buffer.add({ ...points, frame: '—', stamp: '—', receivedAt: Date.now() }, true)
       clouds.set(index, { buffer, heights: defaultHeightLimits })
       return
     }
-    if (/\.txt$/i.test(file.name)) {
+    if (extension === 'txt') {
       return { kind: 'path', trajectory: decodeTrajectoryTxt(await file.text()) }
     }
-    throw new Error('支持 .pcd、.ply 点云和 .txt 轨迹文件')
+    throw new Error('支持 .pcd、.ply、.npz、.npy 点云和 .txt 轨迹文件')
   } catch (error) {
     return { kind: 'error', message: error instanceof Error ? error.message : '读取文件失败' }
   }

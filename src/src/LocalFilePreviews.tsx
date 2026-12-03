@@ -334,7 +334,7 @@ export function LocalFilePreviews() {
       ))}
       {over === 'page' && (
         <div className="file-drop-overlay" aria-hidden="true">
-          <div>松开以预览 .pcd、.ply 点云或 .txt 轨迹</div>
+          <div>松开以预览 .pcd、.ply、.npz、.npy 点云或 .txt 轨迹</div>
         </div>
       )}
     </>
