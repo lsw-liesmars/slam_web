@@ -223,6 +223,7 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
           <ul className="file-preview-list" aria-label="文件读取结果">
             {files.map(({ name }, index) => {
               const result = results[index]
+              const loaded = result && result.kind !== 'error'
               const error = result?.kind === 'error' ? result.message : !result && failed ? '无法读取文件，请重试' : ''
               return (
                 <li key={index} aria-label={name}>
@@ -231,14 +232,14 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
                       <div className="preview-file-name" title={name}>{name}</div>
                       {error && <div className="preview-file-error" role="alert" aria-label={`${name}，${error}`}>{error}</div>}
                       {!result && !error && <div role="status">正在读取…</div>}
-                      {result && result.kind !== 'error' && <div className="preview-file-count">{previewCount(result)}</div>}
+                      {loaded && <div className="preview-file-count">{previewCount(result)}</div>}
                     </div>
                     {result?.kind === 'cloud' && cloudControls([index])}
                     {result?.kind === 'path' && pathControls([index])}
                   </div>
-                  {result?.kind === 'path' && (
+                  {loaded && (
                     <input className="compact-control preview-note" type="text"
-                      aria-label={`${name} 的提示`} placeholder="输入提示" />
+                      aria-label={`${name} 的备注`} placeholder="输入备注" />
                   )}
                 </li>
               )
