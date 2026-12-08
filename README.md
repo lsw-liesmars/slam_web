@@ -1,35 +1,43 @@
 # 在线点云展示
 
-首次打开时，左侧「默认 topic」预填 `/aft_pgo_path_0`，首页订阅该轨迹。其下方的「默认坐标系」预填 `camera_init`。点击「应用」会保存这两个默认值，修改默认话题会切换第一张地图对应列的话题。每张地图可以在标题栏添加和切换多条话题。
-
 ## 启动
 
-1. 在 ROS 1 Noetic 环境启动 rosbridge。rosbridge 和点云发布节点需要连接到同一个 ROS master。
+首次使用时，在仓库根目录安装网页依赖。推荐 Node.js 22.12 或以上。
 
-   ```bash
-   PATH="/usr/bin:/bin:$PATH" roslaunch rosbridge_server rosbridge_websocket.launch address:=127.0.0.1
-   ```
+```bash
+npm --prefix src ci
+```
 
-   同机运行使用回环地址。如果 ROS 1 放在桥接网络的容器中运行，需绑定容器可访问的地址并映射 9090 端口。网页可修改 WebSocket 地址。若缺少 rosbridge，请在 Noetic 环境安装 `ros-noetic-rosbridge-suite`。
+### 本地文件预览
 
-2. 启动网页。推荐 Node.js 22.12 或以上。
+```bash
+./run.sh
+```
 
-   ```bash
-   cd ~/ros1_ws/web_ws/src
-   npm ci
-   npm run dev
-   ```
+打开 `http://127.0.0.1:5173`，把文件拖到页面即可预览。此模式无需 Docker 或 ROS，网页不会连接 rosbridge。
 
-   打开 `http://127.0.0.1:5173`，默认连接 `ws://127.0.0.1:9090`。
+### ROS 实时监控
 
-3. 启动与传感器匹配的 FAST-LIO2 launch，再接入实时 LiDAR、IMU，或播放含对应原始话题的 ROS 1 bag。检查 launch 加载的 YAML 中 `common/lid_topic`、`common/imu_topic` 和 `publish/scan_publish_en`。
+保持 `./run.sh` 运行，需要接收 ROS 消息时，在另一个终端运行以下命令。
 
-   ```bash
-   rostopic hz /cloud_registered
-   rostopic echo -n 1 /cloud_registered/header
-   ```
+```bash
+./run-ros.sh
+```
 
-   预期消息类型为 `sensor_msgs/PointCloud2`，本工作区 FAST-LIO2 的 `frame_id` 为 `camera_init`。如果 bag 已经录有 `/cloud_registered`，直接回放即可。
+脚本在运行中的 `ros_noetic_nvidia` 容器内启动 rosbridge。容器名不同时，用 `./run-ros.sh <容器名>`。容器需要安装 `ros-noetic-rosbridge-suite`，rosbridge 和点云发布节点需使用同一个 ROS master。
+
+已打开的网页会显示实时地图并连接 `ws://127.0.0.1:9090`，无需刷新。容器内的 rosbridge 默认绑定回环地址，使用 Docker host 网络时浏览器可直接访问。网页端可在「ROS 连接」中修改 WebSocket 地址。按 Ctrl+C 停止 `./run-ros.sh` 后，网页会回到文件预览模式，并保留已打开的本地预览浮窗。
+
+首次进入实时监控时，左侧「默认 topic」预填 `/cloud_registered`，默认坐标系为 `camera_init`。点击「应用」会保存这两个默认值，并在更新默认话题时切换第一张地图的话题。每张地图可以在标题栏添加和切换多条话题。
+
+使用 FAST-LIO2 时，启动与传感器匹配的 launch，再接入实时 LiDAR、IMU，或播放含对应原始话题的 ROS 1 bag。检查 launch 加载的 YAML 中 `common/lid_topic`、`common/imu_topic` 和 `publish/scan_publish_en`。
+
+```bash
+rostopic hz /cloud_registered
+rostopic echo -n 1 /cloud_registered/header
+```
+
+预期消息类型为 `sensor_msgs/PointCloud2`，本工作区 FAST-LIO2 的 `frame_id` 为 `camera_init`。如果 bag 已经录有 `/cloud_registered`，直接回放即可。
 
 ## 数据源
 

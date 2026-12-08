@@ -20,12 +20,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 button { cursor: pointer; }
 h2, p { margin: 0; }
 
+.app { isolation: isolate; }
+.file-preview-home {
+  min-height: 100dvh; display: grid; place-items: center;
+  padding: 24px; color: var(--muted); text-align: center;
+}
 .dashboard {
   --dashboard-gap: 12px;
   --left-rail-width: var(--left-rail-collapsed-width, clamp(148px, 12.5vw, 182px));
   display: grid; grid-template-columns: var(--left-rail-width) minmax(0, 1fr);
   grid-template-areas: "left maps"; align-items: start; gap: var(--dashboard-gap);
-  isolation: isolate;
   margin: 0; padding: 0;
 }
 .dashboard::before {

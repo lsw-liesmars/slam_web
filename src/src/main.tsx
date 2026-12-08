@@ -1,4 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+/// <reference types="vite/client" />
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { LocalFilePreviews } from './LocalFilePreviews'
 import { makeTopicRow, MapPanel, topicFields, type MapSize, type TopicRow } from './MapPanel'
@@ -48,7 +50,7 @@ function placeDefaultTopic(rows: TopicRow[], topic: string, kind: TopicKind) {
 type MapLayout = { id: number; rows: TopicRow[]; size?: MapSize }
 type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
 
-function App() {
+function RosDashboard() {
   const [defaultTopic, setDefaultTopic] = useState(readDefaultTopic)
   const [defaultDraft, setDefaultDraft] = useState(defaultTopic)
   const [defaultFrame, setDefaultFrame] = useState(readDefaultFrame)
@@ -204,8 +206,6 @@ function App() {
               onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
           ))}
         </main>
-
-        <LocalFilePreviews />
       </div>
 
       <dialog className="settings-dialog panel" aria-label="ROS 连接设置" ref={connectionDialog}>
@@ -229,6 +229,29 @@ function App() {
         {discoveryError && <p className="inline-help" role="status">{discoveryError}</p>}
       </dialog>
     </>
+  )
+}
+
+function App() {
+  const [rosEnabled, setRosEnabled] = useState(false)
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    const mode = new EventSource('/__ros_mode')
+    mode.onmessage = ({ data }) => setRosEnabled(data === 'true')
+    mode.onerror = () => setRosEnabled(false)
+    return () => mode.close()
+  }, [])
+
+  return (
+    <div className="app">
+      {rosEnabled ? <RosDashboard /> : (
+        <main className="file-preview-home">
+          <p>拖入 PCD、PLY、NPZ、NPY 点云或 TXT 轨迹文件以预览</p>
+        </main>
+      )}
+      <LocalFilePreviews />
+    </div>
   )
 }
 

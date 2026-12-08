@@ -1,6 +1,4 @@
-/workspace/mrdr_slam_ws
-PATH="/usr/bin:/bin:$PATH" roslaunch rosbridge_server rosbridge_websocket.launch address:=127.0.0.1
+# 启动命令
 
-
-~/ros1_ws/web_ws/src
-npm run dev
+- `./run.sh` 启动网页，打开 `http://127.0.0.1:5173` 后可拖入文件预览。
+- `./run-ros.sh [容器名]` 在网页运行期间启动实时 ROS 接收。按 Ctrl+C 后恢复文件预览模式。
