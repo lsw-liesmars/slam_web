@@ -1,10 +1,10 @@
 const swatches = [
-  ['#ffffff', '#000000', '#e7e6e6', '#44546a', '#4874cb', '#ee822f', '#f2ba02', '#75bd42', '#30c0b4', '#e54c5e'],
-  ['#f2f2f2', '#808080', '#d0cece', '#d6dce5', '#dae3f5', '#fce6d5', '#fff2ca', '#e3f2d9', '#d4f4f2', '#fadbdf'],
-  ['#d9d9d9', '#595959', '#afabab', '#adb9ca', '#b6c7ea', '#f8cdac', '#fee695', '#c8e5b3', '#a9e9e4', '#f5b7bf'],
-  ['#bfbfbf', '#404040', '#767171', '#8497b0', '#91ace0', '#f5b482', '#fed961', '#acd78e', '#7ddfd7', '#ef949e'],
-  ['#a6a6a6', '#262626', '#3b3838', '#333f50', '#2e54a1', '#c65f10', '#b68c02', '#588e32', '#249087', '#c81d31'],
-  ['#808080', '#0d0d0d', '#181717', '#222a35', '#1e386b', '#843f0b', '#795d01', '#3b5f21', '#18605a', '#851321'],
+  ['#ffffff', '#000000', '#e7e6e6', '#44546a', '#4472c4', '#ed7d31', '#f5b800', '#6ab43e', '#28bfa4', '#e6485d'],
+  ['#f2f2f2', '#7f7f7f', '#d0cece', '#d6dce5', '#d9e1f2', '#fce4d6', '#fff2cc', '#e2efda', '#d6f5ef', '#fadce0'],
+  ['#d9d9d9', '#595959', '#aeaaaa', '#acb9ca', '#b4c6e7', '#f8cbad', '#ffe699', '#c6e0b4', '#a6eae0', '#f5b7c0'],
+  ['#bfbfbf', '#3f3f3f', '#757171', '#8497b0', '#8ea9db', '#f4b084', '#ffd966', '#a9d08e', '#7aded0', '#ef929f'],
+  ['#a6a6a6', '#262626', '#3b3838', '#333f50', '#2f5597', '#c65911', '#bf9000', '#548235', '#1d8e7a', '#c41e3a'],
+  ['#808080', '#0d0d0d', '#181717', '#222a35', '#203764', '#833c0c', '#806000', '#375623', '#145f52', '#851424'],
 ].flat()
 export const isHex = (value: string) => /^#[0-9a-f]{6}$/i.test(value)
 
@@ -14,8 +14,8 @@ export function ColorPalette({ value, fallback, onChange }: {
   return (
     <>
       <div className="color-palette" role="group" aria-label="预设颜色">
-        {swatches.map((color, index) => (
-          <button className="swatch" key={index} type="button" aria-label={color} title={color}
+        {swatches.map((color) => (
+          <button className="swatch" key={color} type="button" aria-label={color} title={color}
             style={{ backgroundColor: color }} aria-pressed={value.toLowerCase() === color}
             onClick={() => onChange(color)} />
         ))}
