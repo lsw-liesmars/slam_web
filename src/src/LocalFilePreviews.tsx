@@ -31,10 +31,14 @@ function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>, vis
   return visiblePoints === result.cloud.storedPoints ? original : `${original} · 显示 ${number.format(visiblePoints)} 点`
 }
 
-function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Preview & {
-  dragOver: boolean; onClose: () => void
+function FilePreviewPanel({ id, files, initialOverlay, dragOver, onDock, onClose }: Preview & {
+  dragOver: boolean
+  onDock: () => void
+  onClose: () => void
 }) {
-  const { overlay, style, raise, move, resize } = useMapWindow(initialOverlay)
+  const { overlay, style, toggle, raise, move, resize } = useMapWindow(initialOverlay)
+  const floating = overlay !== null
+  const windowLabel = floating ? '恢复到工作区' : '悬浮地图'
   const panel = useRef<HTMLElement>(null)
   const footer = useRef<HTMLElement>(null)
   const drag = useRef<PreviewDrag | null>(null)
@@ -221,21 +225,32 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
     adjust(mode, bounds, dx, dy)
   }
 
+  function toggleWindow() {
+    const bounds = panel.current?.getBoundingClientRect()
+    if (!bounds) return
+    if (floating) onDock()
+    toggle(bounds)
+  }
+
   return (
-    <section ref={panel} className="panel map-card map-overlay file-preview" style={style}
-      data-docked="false" data-file-preview-id={id} aria-label={`本地文件预览 ${title}`}
+    <section ref={panel} className={`panel map-card file-preview${floating ? ' map-overlay' : ''}`} style={style}
+      data-docked={!floating} data-file-preview-id={id} aria-label={`本地文件预览 ${title}`}
       onPointerDownCapture={raise} onFocusCapture={raise} onPointerMove={dragPreview}
       onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}>
       <header className="file-preview-header" onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('button, label')) startDrag(event, 'move')
+        if (floating && !(event.target as HTMLElement).closest('button, label')) startDrag(event, 'move')
       }}>
         <h2 title={title}>{title}</h2>
         <div className="map-actions">
-          <button type="button" className="button quiet icon-button map-grip" aria-label="移动文件预览"
-            title="拖动浮窗，或用方向键移动"
-            onPointerDown={(event) => startDrag(event, 'move')} onKeyDown={(event) => adjustWithKey(event, 'move')}>
-            <span aria-hidden="true">⠿</span>
-          </button>
+          {floating && (
+            <button type="button" className="button quiet icon-button map-grip" aria-label="移动文件预览"
+              title="拖动浮窗，或用方向键移动"
+              onPointerDown={(event) => startDrag(event, 'move')} onKeyDown={(event) => adjustWithKey(event, 'move')}>
+              <span aria-hidden="true">⠿</span>
+            </button>
+          )}
+          <button type="button" className="button quiet icon-button" aria-label={windowLabel} title={windowLabel}
+            aria-pressed={floating} onClick={toggleWindow}><span aria-hidden="true">{floating ? '↙' : '↗'}</span></button>
           <button type="button" className="button quiet" aria-pressed={bev} disabled={!hasData}
             title="切换俯视图" onClick={() => setBev((value) => !value)}>BEV</button>
           <button type="button" className="button quiet" aria-pressed={grid} disabled={!hasData}
@@ -255,7 +270,7 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
       <footer ref={footer} className="file-preview-footer"
         style={footerPercent === undefined ? undefined : { height: `${footerPercent}%`, maxHeight: 'none' }}
         onPointerDown={(event) => {
-          if (!(event.target as HTMLElement).closest('button, input, label, select, summary, dialog')) startDrag(event, 'move')
+          if (floating && !(event.target as HTMLElement).closest('button, input, label, select, summary, dialog')) startDrag(event, 'move')
         }}>
         <button type="button" className="file-preview-divider" aria-label="调整文件列表高度"
           title="上下拖动，或用上下方向键调整文件列表高度"
@@ -302,13 +317,15 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
             })}
           </ul>
         </div>
-        <div className="resize-strip">
-          <button className="resize-handle" type="button" aria-label="调整文件预览大小"
-            title="拖动或用方向键调整宽高"
-            onPointerDown={(event) => startDrag(event, 'resize')} onKeyDown={(event) => adjustWithKey(event, 'resize')} />
-        </div>
+        {floating && (
+          <div className="resize-strip">
+            <button className="resize-handle" type="button" aria-label="调整文件预览大小"
+              title="拖动或用方向键调整宽高"
+              onPointerDown={(event) => startDrag(event, 'resize')} onKeyDown={(event) => adjustWithKey(event, 'resize')} />
+          </div>
+        )}
       </footer>
-      {dragOver && <div className="file-drop-overlay" aria-hidden="true"><div>松开以添加到此浮窗</div></div>}
+      {dragOver && <div className="file-drop-overlay" aria-hidden="true"><div>松开以添加到此预览</div></div>}
     </section>
   )
 }
@@ -322,7 +339,7 @@ function dropTarget(event: DragEvent): DropTarget {
   return panel ? Number(panel.dataset.filePreviewId) : 'page'
 }
 
-export function LocalFilePreviews() {
+export function LocalFilePreviews({ onDock }: { onDock: () => void }) {
   const [previews, setPreviews] = useState<Preview[]>([])
   const [over, setOver] = useState<DropTarget | null>(null)
   const nextId = useRef(0)
@@ -386,7 +403,7 @@ export function LocalFilePreviews() {
   return (
     <>
       {previews.map((preview) => (
-        <FilePreviewPanel key={preview.id} {...preview} dragOver={over === preview.id}
+        <FilePreviewPanel key={preview.id} {...preview} dragOver={over === preview.id} onDock={onDock}
           onClose={() => setPreviews((current) => current.filter(({ id }) => id !== preview.id))} />
       ))}
       {over === 'page' && (

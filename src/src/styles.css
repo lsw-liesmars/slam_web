@@ -22,9 +22,10 @@ h2, p { margin: 0; }
 
 .app { isolation: isolate; }
 .file-preview-home {
-  min-height: 100dvh; display: grid; place-items: center;
+  width: 100%; min-height: 100dvh; display: grid; place-items: center;
   padding: 24px; color: var(--muted); text-align: center;
 }
+.workspace:has(> .file-preview[data-docked="true"]) > .file-preview-home { display: none; }
 .dashboard {
   --dashboard-gap: 12px;
   --left-rail-width: var(--left-rail-collapsed-width, clamp(148px, 12.5vw, 182px));
@@ -37,7 +38,7 @@ h2, p { margin: 0; }
   inset-inline-start: calc(var(--left-rail-width) + var(--dashboard-gap) / 2);
   background: #344359; pointer-events: none;
 }
-.dashboard[data-left-collapsed="true"] { --left-rail-collapsed-width: 34px; }
+.dashboard:has(> .left-rail .rail-toggle[aria-expanded="false"]) { --left-rail-collapsed-width: 34px; }
 .left-rail { grid-area: left; position: sticky; top: 0; min-width: 0; display: grid; gap: 8px; }
 .rail-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .rail-heading .connection-badge { padding-inline: 8px; }
@@ -111,6 +112,7 @@ h2, p { margin: 0; }
 .map-actions .map-grip { cursor: grab; touch-action: none; user-select: none; }
 .map-actions .map-grip:active { cursor: grabbing; }
 
+.file-preview { position: relative; }
 .file-preview-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px;
   touch-action: none; user-select: none;

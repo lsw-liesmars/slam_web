@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { LocalFilePreviews } from './LocalFilePreviews'
 import { makeTopicRow, MapPanel, topicFields, type MapSize, type TopicRow } from './MapPanel'
@@ -49,8 +50,17 @@ function placeDefaultTopic(rows: TopicRow[], topic: string, kind: TopicKind) {
 
 type MapLayout = { id: number; rows: TopicRow[]; size?: MapSize }
 type WidthSnapshot = { width: number; cards: Map<number, { width: number; gap: number }> }
+type RosDashboardHandle = { resetMapWidths: () => void }
 
-function RosDashboard() {
+function resetMapWidth(map: MapLayout): MapLayout {
+  return map.size?.width === undefined ? map : { ...map, size: { height: map.size.height } }
+}
+
+function RosDashboard({ rail, workspace, ref }: {
+  rail: HTMLElement
+  workspace: RefObject<HTMLElement | null>
+  ref: Ref<RosDashboardHandle>
+}) {
   const [defaultTopic, setDefaultTopic] = useState(readDefaultTopic)
   const [defaultDraft, setDefaultDraft] = useState(defaultTopic)
   const [defaultFrame, setDefaultFrame] = useState(readDefaultFrame)
@@ -60,7 +70,6 @@ function RosDashboard() {
     { id: 0, rows: placeDefaultTopic([makeTopicRow(0)], defaultTopic, guessTopicKind(defaultTopic)) },
   ])
   const nextId = useRef(1)
-  const workspace = useRef<HTMLElement>(null)
   const widthSnapshot = useRef<WidthSnapshot | null>(null)
   const [leftCollapsed, setLeftCollapsed] = useState(false)
   const connectionDialog = useRef<HTMLDialogElement>(null)
@@ -74,13 +83,20 @@ function RosDashboard() {
   const kinds = useMemo(() => ({ ...manualKinds, ...topicKinds }), [manualKinds, topicKinds])
   const [statusText, statusClass] = statuses[connection]
 
+  useImperativeHandle(ref, () => ({
+    resetMapWidths: () => setMaps((current) => current.map(resetMapWidth)),
+  }), [])
+
   function toggleRail() {
     const element = workspace.current
     if (element && maps.some((map) => map.size?.width !== undefined)) {
-      const boxes = new Map(Array.from(element.querySelectorAll<HTMLElement>('.map-card[data-docked="true"]'),
-        (card) => [Number(card.dataset.mapId), card.getBoundingClientRect()]))
+      const boxes = new Map<number, DOMRect>()
       const rowCounts = new Map<number, number>()
-      for (const { top } of boxes.values()) rowCounts.set(top, (rowCounts.get(top) ?? 0) + 1)
+      for (const card of element.querySelectorAll<HTMLElement>('.map-card[data-docked="true"]')) {
+        const box = card.getBoundingClientRect()
+        rowCounts.set(box.top, (rowCounts.get(box.top) ?? 0) + 1)
+        if (card.dataset.mapId !== undefined) boxes.set(Number(card.dataset.mapId), box)
+      }
       const gap = Number.parseFloat(getComputedStyle(element).columnGap)
       const cards: WidthSnapshot['cards'] = new Map()
       maps.forEach((map) => {
@@ -109,7 +125,7 @@ function RosDashboard() {
   function addMap() {
     const id = nextId.current++
     setMaps((current) => [
-      ...current.map((map) => map.size?.width === undefined ? map : { ...map, size: { height: map.size.height } }),
+      ...current.map(resetMapWidth),
       { id, rows: [makeTopicRow(0)] },
     ])
   }
@@ -165,8 +181,8 @@ function RosDashboard() {
 
   return (
     <>
-      <div className="dashboard" data-left-collapsed={leftCollapsed}>
-        <aside className="left-rail" aria-label="地图与 ROS 设置">
+      {createPortal(
+        <>
           <div className="rail-heading">
             <button id="left-rail-connection" className={`connection-badge ${statusClass}`} type="button" title="连接设置"
               hidden={leftCollapsed} onClick={() => connectionDialog.current?.showModal()}>
@@ -196,17 +212,15 @@ function RosDashboard() {
               {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
             </form>
           </div>
-        </aside>
+        </>, rail,
+      )}
 
-        <main className="workspace" ref={workspace} aria-label="地图工作区">
-          {maps.map(({ id, rows, size }) => (
-            <MapPanel key={id} id={id} rows={rows} topics={choices} topicKinds={kinds} defaultFrame={defaultFrame}
-              url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
-              onChangeRows={(update) => setMapRows(id, update)} onAddTopic={addTopic}
-              onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
-          ))}
-        </main>
-      </div>
+      {maps.map(({ id, rows, size }) => (
+        <MapPanel key={id} id={id} rows={rows} topics={choices} topicKinds={kinds} defaultFrame={defaultFrame}
+          url={url} enabled={enabled} size={size} onResize={(next) => setMapSize(id, next)}
+          onChangeRows={(update) => setMapRows(id, update)} onAddTopic={addTopic}
+          onRemove={() => setMaps((current) => current.filter((map) => map.id !== id))} />
+      ))}
 
       <dialog className="settings-dialog panel" aria-label="ROS 连接设置" ref={connectionDialog}>
         <header className="dialog-header">
@@ -234,6 +248,9 @@ function RosDashboard() {
 
 function App() {
   const [rosEnabled, setRosEnabled] = useState(false)
+  const [rail, setRail] = useState<HTMLElement | null>(null)
+  const workspace = useRef<HTMLElement>(null)
+  const rosDashboard = useRef<RosDashboardHandle>(null)
 
   useEffect(() => {
     if (!import.meta.env.DEV) return
@@ -245,12 +262,16 @@ function App() {
 
   return (
     <div className="app">
-      {rosEnabled ? <RosDashboard /> : (
-        <main className="file-preview-home">
-          <p>拖入 PCD、PLY、NPZ、NPY 点云或 TXT 轨迹文件以预览</p>
+      <div className={rosEnabled ? 'dashboard' : undefined}>
+        {rosEnabled && <aside className="left-rail" aria-label="地图与 ROS 设置" ref={setRail} />}
+        <main className="workspace" ref={workspace} aria-label="地图工作区">
+          {rosEnabled && rail && <RosDashboard rail={rail} workspace={workspace} ref={rosDashboard} />}
+          {!rosEnabled && (
+            <p className="file-preview-home">拖入 PCD、PLY、NPZ、NPY 点云或 TXT 轨迹文件以预览</p>
+          )}
+          <LocalFilePreviews onDock={() => rosDashboard.current?.resetMapWidths()} />
         </main>
-      )}
-      <LocalFilePreviews />
+      </div>
     </div>
   )
 }
