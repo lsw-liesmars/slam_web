@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { CloudColorPicker, defaultCloudColor, type CloudColor } from './CloudColorPicker'
 import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
 import type { FilePreviewRequest, FilePreviewResult, FilePreviewUpdate } from './filePreviewWorker'
+import { defaultPreviewPointLimit } from './pointCloud'
+import { PointLimitControl } from './PointLimitControl'
 import { PointSizeControl } from './PointSizeControl'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
 import { TrajectoryStylePicker } from './TrajectoryStylePicker'
@@ -9,7 +11,7 @@ import { createMapOverlay, useMapWindow, type MapOverlay, type WindowBounds } fr
 
 type Preview = { id: number; files: File[]; initialOverlay: MapOverlay }
 type DropTarget = number | 'page'
-type CloudStyle = { color: CloudColor; pointSize: number }
+type CloudStyle = { color: CloudColor; pointSize: number; pointLimit: number }
 type Adjustment = 'move' | 'resize'
 type WindowDrag = {
   mode: Adjustment
@@ -19,12 +21,12 @@ type WindowDrag = {
   bounds: WindowBounds
 }
 const number = new Intl.NumberFormat('zh-CN')
-const defaultCloudStyle: CloudStyle = { color: defaultCloudColor, pointSize: 1 }
+const defaultCloudStyle: CloudStyle = { color: defaultCloudColor, pointSize: 1, pointLimit: defaultPreviewPointLimit }
 
-function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>) {
-  return result.kind === 'cloud'
-    ? `点云 ${number.format(result.cloud.storedPoints)} 点`
-    : `轨迹 ${number.format(result.trajectory.positions.length / 3)} 个位姿`
+function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>, visiblePoints: number) {
+  if (result.kind === 'path') return `轨迹 ${number.format(result.trajectory.positions.length / 3)} 个位姿`
+  const original = `点云 ${number.format(result.cloud.storedPoints)} 点`
+  return visiblePoints === result.cloud.storedPoints ? original : `${original} · 显示 ${number.format(visiblePoints)} 点`
 }
 
 function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Preview & {
@@ -39,6 +41,7 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
   const [grid, setGrid] = useState(true)
   const [failed, setFailed] = useState(false)
   const [results, setResults] = useState<Record<number, FilePreviewResult>>({})
+  const [visibility, setVisibility] = useState<Record<number, boolean>>({})
   const [cloudStyles, setCloudStyles] = useState<Record<number, CloudStyle>>({})
   const [pathStyles, setPathStyles] = useState<Record<number, TrajectoryStyle>>({})
   const title = files.map(({ name }) => name).join('、')
@@ -84,30 +87,45 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
     }
   }, [files])
 
-  const { clouds, paths, cloudIndices, pathIndices } = useMemo(() => {
+  const { clouds, paths, cloudIndices, pathIndices, displayed } = useMemo(() => {
     const clouds: CloudLayer[] = []
     const paths: PathLayer[] = []
     const cloudIndices: number[] = []
     const pathIndices: number[] = []
+    const displayed: Record<number, number> = {}
     for (const [topic, result] of Object.entries(results)) {
       const index = Number(topic)
       if (result.kind === 'cloud') {
-        const { color, pointSize } = cloudStyles[index] ?? defaultCloudStyle
+        cloudIndices.push(index)
+        if (visibility[index] === false) continue
+        const { color, pointSize, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
+        const visiblePoints = Math.min(pointLimit, result.cloud.positions.length / 3)
+        displayed[index] = visiblePoints
         clouds.push({
-          topic, cloud: result.cloud, visiblePoints: result.cloud.positions.length / 3, pointSize,
+          topic, cloud: result.cloud, visiblePoints, pointSize,
           solidColor: color.mode === 'solid' ? color.solid : null,
         })
-        cloudIndices.push(index)
       }
       if (result.kind === 'path') {
-        paths.push({ topic, trajectory: result.trajectory, style: pathStyles[index] ?? defaultTrajectoryStyle })
         pathIndices.push(index)
+        if (visibility[index] !== false) {
+          paths.push({ topic, trajectory: result.trajectory, style: pathStyles[index] ?? defaultTrajectoryStyle })
+        }
       }
     }
-    return { clouds, paths, cloudIndices, pathIndices }
-  }, [results, cloudStyles, pathStyles])
-  const hasData = clouds.length > 0 || paths.length > 0
+    return { clouds, paths, cloudIndices, pathIndices, displayed }
+  }, [results, cloudStyles, pathStyles, visibility])
+  const hasData = cloudIndices.length > 0 || pathIndices.length > 0
   const loading = !failed && files.some((_, index) => !results[index])
+
+  function changeVisibility(index: number, visible: boolean) {
+    setVisibility((current) => ({ ...current, [index]: visible }))
+  }
+
+  function changePointLimit(index: number, limit: number) {
+    changeCloudStyles([index], (style) => ({ ...style, pointLimit: limit }))
+    worker.current?.postMessage({ type: 'limit', index, limit } satisfies FilePreviewRequest)
+  }
 
   function changeCloudStyles(indices: number[], change: (style: CloudStyle) => CloudStyle) {
     setCloudStyles((current) => {
@@ -125,10 +143,16 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
     }
   }
 
-  function cloudControls(indices: number[]) {
-    const { color, pointSize } = cloudStyles[indices[0]] ?? defaultCloudStyle
+  function cloudControls(indices: number[], showPointLimit = false) {
+    const index = indices[0]
+    const { color, pointSize, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
     return (
       <div className="preview-style-controls">
+        {showPointLimit && (
+          <div className="preview-point-limit">
+            <PointLimitControl value={pointLimit} onChange={(limit) => changePointLimit(index, limit)} />
+          </div>
+        )}
         <CloudColorPicker value={color} saveHeightLimits={false} onChange={(color) => changeCloudColor(indices, color)} />
         <PointSizeControl value={pointSize}
           onChange={(pointSize) => changeCloudStyles(indices, (style) => ({ ...style, pointSize }))} />
@@ -208,7 +232,7 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
         </div>
       )}
       <footer className="file-preview-footer" onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('button, input, label, summary, dialog')) startDrag(event, 'move')
+        if (!(event.target as HTMLElement).closest('button, input, label, select, summary, dialog')) startDrag(event, 'move')
       }}>
         <div className="file-preview-details">
           {(cloudIndices.length > 1 || pathIndices.length > 1) && (
@@ -229,12 +253,18 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
                 <li key={index} aria-label={name}>
                   <div className="preview-file-row">
                     <div className="preview-file-info">
-                      <div className="preview-file-name" title={name}>{name}</div>
+                      {loaded ? (
+                        <label className="checkbox preview-file-toggle">
+                          <input type="checkbox" checked={visibility[index] !== false} aria-label={`显示 ${name}`}
+                            onChange={(event) => changeVisibility(index, event.currentTarget.checked)} />
+                          <span className="preview-file-name" title={name}>{name}</span>
+                        </label>
+                      ) : <div className="preview-file-name" title={name}>{name}</div>}
                       {error && <div className="preview-file-error" role="alert" aria-label={`${name}，${error}`}>{error}</div>}
                       {!result && !error && <div role="status">正在读取…</div>}
-                      {loaded && <div className="preview-file-count">{previewCount(result)}</div>}
+                      {loaded && <div className="preview-file-count">{previewCount(result, displayed[index] ?? 0)}</div>}
                     </div>
-                    {result?.kind === 'cloud' && cloudControls([index])}
+                    {result?.kind === 'cloud' && cloudControls([index], true)}
                     {result?.kind === 'path' && pathControls([index])}
                   </div>
                   {loaded && (

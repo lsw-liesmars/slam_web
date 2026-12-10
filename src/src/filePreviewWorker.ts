@@ -3,7 +3,7 @@ import { defaultHeightLimits, prepareCloud, type HeightLimits, type RenderCloud 
 import { parseNpy, parseNpz } from './numpy'
 import { parsePcd } from './pcd'
 import { parsePly } from './ply'
-import { defaultPointLimit } from './pointCloud'
+import { defaultPreviewPointLimit } from './pointCloud'
 import { decodeTrajectoryTxt, type Trajectory } from './trajectory'
 
 export type FilePreviewResult =
@@ -14,18 +14,18 @@ export type FilePreviewResult =
 export type FilePreviewRequest =
   | { type: 'append'; offset: number; files: File[] }
   | { type: 'heights'; indices: number[]; heights: HeightLimits }
+  | { type: 'limit'; index: number; limit: number }
 
 export type FilePreviewUpdate = { index: number; result: FilePreviewResult }
 
-type CachedCloud = { buffer: CloudBuffer; heights: HeightLimits }
+type CachedCloud = { buffer: CloudBuffer; heights: HeightLimits; limit: number }
 
 const cloudParsers = new Map([
   ['pcd', parsePcd], ['ply', parsePly], ['npy', parseNpy], ['npz', parseNpz],
 ])
 const clouds = new Map<number, CachedCloud>()
-let pointLimit = defaultPointLimit
 
-async function readPreview(file: File, index: number): Promise<FilePreviewResult | undefined> {
+async function readPreview(file: File, index: number): Promise<FilePreviewResult> {
   try {
     const extension = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase() ?? ''
     const parseCloud = cloudParsers.get(extension)
@@ -33,8 +33,9 @@ async function readPreview(file: File, index: number): Promise<FilePreviewResult
       const points = parseCloud(await file.arrayBuffer())
       const buffer = new CloudBuffer()
       buffer.add({ ...points, frame: '—', stamp: '—', receivedAt: Date.now() }, true)
-      clouds.set(index, { buffer, heights: defaultHeightLimits })
-      return
+      const cloud = { buffer, heights: defaultHeightLimits, limit: defaultPreviewPointLimit }
+      clouds.set(index, cloud)
+      return renderCloud(cloud)
     }
     if (extension === 'txt') {
       return { kind: 'path', trajectory: decodeTrajectoryTxt(await file.text()) }
@@ -45,11 +46,11 @@ async function readPreview(file: File, index: number): Promise<FilePreviewResult
   }
 }
 
-function renderCloud(index: number, { buffer, heights }: CachedCloud): FilePreviewUpdate {
+function renderCloud({ buffer, heights, limit }: CachedCloud): FilePreviewResult {
   try {
-    return { index, result: { kind: 'cloud', cloud: prepareCloud(buffer.display(pointLimit)!, heights) } }
+    return { kind: 'cloud', cloud: prepareCloud(buffer.display(limit)!, heights) }
   } catch (error) {
-    return { index, result: { kind: 'error', message: error instanceof Error ? error.message : '生成点云预览失败' } }
+    return { kind: 'error', message: error instanceof Error ? error.message : '生成点云预览失败' }
   }
 }
 
@@ -59,24 +60,22 @@ async function updatePreview(request: FilePreviewRequest) {
     const { offset, files } = request
     for (const [position, file] of files.entries()) {
       const index = offset + position
-      const result = await readPreview(file, index)
-      if (result) updates.push({ index, result })
+      updates.push({ index, result: await readPreview(file, index) })
     }
-    const nextLimit = Math.max(1, Math.floor(defaultPointLimit / Math.max(1, clouds.size)))
-    const limitChanged = nextLimit !== pointLimit
-    pointLimit = nextLimit
-    for (const [index, cloud] of clouds) {
-      if (index >= offset || (limitChanged && cloud.buffer.storedPoints > pointLimit)) {
-        updates.push(renderCloud(index, cloud))
-      }
-    }
-  } else {
+  } else if (request.type === 'heights') {
     const { indices, heights } = request
     for (const index of indices) {
       const cloud = clouds.get(index)
       if (!cloud || (cloud.heights[0] === heights[0] && cloud.heights[1] === heights[1])) continue
       cloud.heights = heights
-      updates.push(renderCloud(index, cloud))
+      updates.push({ index, result: renderCloud(cloud) })
+    }
+  } else {
+    const { index, limit } = request
+    const cloud = clouds.get(index)
+    if (cloud && cloud.limit !== limit) {
+      cloud.limit = limit
+      updates.push({ index, result: renderCloud(cloud) })
     }
   }
 

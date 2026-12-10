@@ -3,7 +3,8 @@ import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudCol
 import { CloudViewport, type CloudLayer, type CloudViewportHandle, type PathLayer } from './CloudViewport'
 import type { MapSource } from './cloudWorker'
 import { downloadFile } from './downloadFile'
-import { defaultPointLimit, pointLimits } from './pointCloud'
+import { defaultPointLimit } from './pointCloud'
+import { PointLimitControl } from './PointLimitControl'
 import { PointSizeControl } from './PointSizeControl'
 import { guessTopicKind, topicPattern, type TopicKind } from './rosTopics'
 import { defaultTrajectoryStyle, type TrajectoryStyle } from './trajectory'
@@ -74,9 +75,6 @@ export function MapPanel({
   const { overlay } = mapWindow
   const floating = overlay !== null
   const [pointLimit, setPointLimit] = useState(defaultPointLimit)
-  const [customPointLimit, setCustomPointLimit] = useState<string | null>(null)
-  const [pointLimitError, setPointLimitError] = useState(false)
-  const pointLimitErrorId = useId()
   const [frameOverride, setFrameOverride] = useState<string | null>(null)
   const [grid, setGrid] = useState(true)
   const [bev, setBev] = useState(false)
@@ -370,39 +368,7 @@ export function MapPanel({
       )}
 
       <div className="viewer-footer">
-        <label className="limit-control">
-          点云上限
-          <select className="compact-control" value={customPointLimit === null ? pointLimit : manualOption}
-            onChange={(event) => {
-              const value = event.currentTarget.value
-              setPointLimitError(false)
-              if (value === manualOption) {
-                setCustomPointLimit(String(pointLimit))
-              } else {
-                setCustomPointLimit(null)
-                setPointLimit(Number(value))
-              }
-            }}>
-            {pointLimits.map((limit) => <option value={limit} key={limit}>{limit / 10_000} 万点</option>)}
-            <option value={manualOption}>手动输入…</option>
-          </select>
-        </label>
-        {customPointLimit !== null && (
-          <input className="compact-control custom-point-limit" type="number" aria-label="手动输入点云上限（点）"
-            min={1} max={Number.MAX_SAFE_INTEGER} step={1} value={customPointLimit} autoFocus
-            aria-invalid={pointLimitError} aria-describedby={pointLimitError ? pointLimitErrorId : undefined}
-            onChange={(event) => { setCustomPointLimit(event.currentTarget.value); setPointLimitError(false) }}
-            onBlur={(event) => {
-              const value = event.currentTarget.valueAsNumber
-              if (!Number.isSafeInteger(value) || value < 1) {
-                setPointLimitError(true)
-                return
-              }
-              setPointLimit(value)
-              setCustomPointLimit(String(value))
-            }}
-            onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }} />
-        )}
+        <PointLimitControl value={pointLimit} onChange={setPointLimit} />
         <label className="frame-control">
           坐标系
           <input className="compact-control" type="text" value={frameOverride ?? defaultFrame}
@@ -426,7 +392,6 @@ export function MapPanel({
           <button className="button quiet" type="button" disabled={!firstTopic || exportingImage}
             onClick={() => void exportImage(false)}>图片-本地</button>
         </div>
-        {pointLimitError && <p className="error viewer-error" id={pointLimitErrorId} role="alert">点云上限请输入有效的正整数。</p>}
         {stream.exportError && <p className="error viewer-error" role="alert">{stream.exportError}</p>}
         {imageFeedback && (
           <p className={imageFeedback.error ? 'error viewer-message' : 'viewer-message'}
