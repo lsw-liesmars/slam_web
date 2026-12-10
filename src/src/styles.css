@@ -119,7 +119,17 @@ h2, p { margin: 0; }
 .file-preview-header .map-actions { flex: none; }
 .file-preview-header .button { min-height: 24px; padding: 1px 5px; font-size: 12px; }
 .file-preview-header .button.icon-button { width: 24px; padding: 0; font-size: 16px; }
-.map-card > .file-preview-footer { display: flex; flex-direction: column; max-height: 45%; }
+.map-card > .file-preview-footer {
+  display: flex; flex-direction: column; flex-shrink: 1; min-height: min(76px, 45%); max-height: 45%;
+}
+.file-preview-divider {
+  flex: none; display: grid; place-items: center; width: 100%; height: 12px;
+  padding: 0; border: 0; border-top: 1px solid var(--line);
+  background: #172231; color: #7186a0; cursor: row-resize; touch-action: none; user-select: none;
+}
+.file-preview-divider::after { content: ""; width: 36px; height: 3px; border-radius: 2px; background: currentColor; }
+.file-preview-divider:is(:hover, :active, :focus-visible) { background: #202c3e; color: var(--accent); }
+.file-preview-divider:focus-visible { outline-offset: -2px; }
 .file-preview-footer :is(.preview-file-count, .resize-strip) { touch-action: none; user-select: none; }
 .file-preview-footer .resize-strip { flex: none; }
 .file-preview-details { min-height: 0; overflow: auto; padding: 3px 9px; color: var(--muted); font-size: 12px; }
@@ -250,6 +260,9 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); margi
 .cloud-color-section { margin-top: 12px; }
 .cloud-color-section + .cloud-color-section { border-top: 1px solid var(--line); padding-top: 12px; }
 .cloud-color-mode { display: flex; align-items: center; gap: 6px; width: fit-content; margin-bottom: 8px; font-size: 13px; cursor: pointer; }
+.cloud-shape-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 13px; }
+.cloud-shape-options > span { color: var(--muted); }
+.cloud-shape-options .cloud-color-mode { margin-bottom: 0; }
 .color-palette { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px 5px; }
 .swatch {
   position: relative; min-width: 0; height: clamp(24px, 6vw, 30px);

@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
 import { ColorPalette, isHex } from './ColorPalette'
 import { defaultHeightLimits, heightPalette, type HeightLimits } from './cloudRenderData'
+import type { PointShape } from './CloudViewport'
 
 export type CloudColor = { mode: 'height' | 'solid'; heights: HeightLimits; solid: string }
 
 const heightStorageKey = 'mrdr-z-height'
 const heightRamp = `linear-gradient(90deg, ${heightPalette.join(', ')})`
+const pointShapeOptions = [['square', '正方形'], ['circle', '圆形']] as const
 export const defaultCloudColor: CloudColor = { mode: 'height', heights: defaultHeightLimits, solid: '#6bb5fa' }
 
 export function initialCloudColor(): CloudColor {
@@ -22,41 +24,50 @@ export function initialCloudColor(): CloudColor {
   return { ...defaultCloudColor, heights }
 }
 
-export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
-  value: CloudColor; onChange: (next: CloudColor) => void; saveHeightLimits?: boolean
+export function CloudColorPicker({ value, onChange, pointShape, onPointShapeChange, saveHeightLimits = true }: {
+  value: CloudColor
+  onChange: (next: CloudColor) => void
+  pointShape: PointShape | null
+  onPointShapeChange: (next: PointShape) => void
+  saveHeightLimits?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const colorEdited = useRef(false)
   const [mode, setMode] = useState(value.mode)
   const [solid, setSolid] = useState(value.solid)
   const [heights, setHeights] = useState<[string, string]>([String(value.heights[0]), String(value.heights[1])])
+  const [shape, setShape] = useState(pointShape)
   const [error, setError] = useState('')
 
   function selectMode(next: CloudColor['mode']) {
+    colorEdited.current = true
     setMode(next)
     setError('')
   }
 
   function open() {
-    selectMode(value.mode)
+    colorEdited.current = false
+    setMode(value.mode)
     setSolid(value.solid)
     setHeights([String(value.heights[0]), String(value.heights[1])])
+    setShape(pointShape)
+    setError('')
     dialog.current?.showModal()
   }
 
-  function apply(event: React.FormEvent) {
-    event.preventDefault()
+  function applyColor() {
     if (mode === 'solid') {
       const color = solid.trim().toLowerCase()
       if (!isHex(color)) {
         setError('请输入 6 位十六进制颜色，例如 #6bb5fa。')
-        return
+        return false
       }
       onChange({ ...value, mode, solid: color })
     } else {
       const [low, high] = heights.map((entry) => entry.trim() ? Number(entry) : NaN)
       if (!Number.isFinite(low) || !Number.isFinite(high) || !Number.isFinite(high - low) || low >= high) {
         setError('请输入有效的 Z 高度范围，最小值要小于最大值。')
-        return
+        return false
       }
       const limits: HeightLimits = [low, high]
       onChange({ ...value, mode, heights: limits })
@@ -68,6 +79,15 @@ export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
         }
       }
     }
+    return true
+  }
+
+  function apply(event: React.FormEvent) {
+    event.preventDefault()
+    const shapeChanged = shape !== null && shape !== pointShape
+    // A shape-only batch edit keeps each cloud's color.
+    if ((colorEdited.current || !shapeChanged) && !applyColor()) return
+    if (shapeChanged) onPointShapeChange(shape)
     dialog.current?.close()
   }
 
@@ -118,6 +138,15 @@ export function CloudColorPicker({ value, onChange, saveHeightLimits = true }: {
                 </label>
               ))}
             </div>
+          </div>
+          <div className="cloud-color-section cloud-shape-options" role="group" aria-label="点云形状">
+            <span aria-hidden="true">点云形状</span>
+            {pointShapeOptions.map(([option, label]) => (
+              <label className="cloud-color-mode" key={option}>
+                <input type="radio" name="cloud-point-shape" checked={shape === option} onChange={() => setShape(option)} />
+                {label}
+              </label>
+            ))}
           </div>
           {error && <p className="error" role="alert">{error}</p>}
           <footer className="dialog-actions">

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { CloudColorPicker, defaultCloudColor, type CloudColor } from './CloudColorPicker'
-import { CloudViewport, type CloudLayer, type PathLayer } from './CloudViewport'
+import { CloudViewport, type CloudLayer, type PathLayer, type PointShape } from './CloudViewport'
 import type { FilePreviewRequest, FilePreviewResult, FilePreviewUpdate } from './filePreviewWorker'
 import { defaultPreviewPointLimit } from './pointCloud'
 import { PointLimitControl } from './PointLimitControl'
@@ -11,9 +11,9 @@ import { createMapOverlay, useMapWindow, type MapOverlay, type WindowBounds } fr
 
 type Preview = { id: number; files: File[]; initialOverlay: MapOverlay }
 type DropTarget = number | 'page'
-type CloudStyle = { color: CloudColor; pointSize: number; pointLimit: number }
-type Adjustment = 'move' | 'resize'
-type WindowDrag = {
+type CloudStyle = { color: CloudColor; pointSize: number; pointShape: PointShape; pointLimit: number }
+type Adjustment = 'move' | 'resize' | 'footer'
+type PreviewDrag = {
   mode: Adjustment
   id: number
   x: number
@@ -21,7 +21,9 @@ type WindowDrag = {
   bounds: WindowBounds
 }
 const number = new Intl.NumberFormat('zh-CN')
-const defaultCloudStyle: CloudStyle = { color: defaultCloudColor, pointSize: 1, pointLimit: defaultPreviewPointLimit }
+const defaultCloudStyle: CloudStyle = {
+  color: defaultCloudColor, pointSize: 1, pointShape: 'square', pointLimit: defaultPreviewPointLimit,
+}
 
 function previewCount(result: Exclude<FilePreviewResult, { kind: 'error' }>, visiblePoints: number) {
   if (result.kind === 'path') return `轨迹 ${number.format(result.trajectory.positions.length / 3)} 个位姿`
@@ -34,9 +36,11 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
 }) {
   const { overlay, style, raise, move, resize } = useMapWindow(initialOverlay)
   const panel = useRef<HTMLElement>(null)
-  const drag = useRef<WindowDrag | null>(null)
+  const footer = useRef<HTMLElement>(null)
+  const drag = useRef<PreviewDrag | null>(null)
   const worker = useRef<Worker | null>(null)
   const sentFiles = useRef(0)
+  const [footerPercent, setFooterPercent] = useState<number>()
   const [bev, setBev] = useState(false)
   const [grid, setGrid] = useState(true)
   const [failed, setFailed] = useState(false)
@@ -98,11 +102,11 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
       if (result.kind === 'cloud') {
         cloudIndices.push(index)
         if (visibility[index] === false) continue
-        const { color, pointSize, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
+        const { color, pointSize, pointShape, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
         const visiblePoints = Math.min(pointLimit, result.cloud.positions.length / 3)
         displayed[index] = visiblePoints
         clouds.push({
-          topic, cloud: result.cloud, visiblePoints, pointSize,
+          topic, cloud: result.cloud, visiblePoints, pointSize, pointShape,
           solidColor: color.mode === 'solid' ? color.solid : null,
         })
       }
@@ -145,7 +149,8 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
 
   function cloudControls(indices: number[], showPointLimit = false) {
     const index = indices[0]
-    const { color, pointSize, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
+    const { color, pointSize, pointShape, pointLimit } = cloudStyles[index] ?? defaultCloudStyle
+    const sameShape = indices.every((index) => (cloudStyles[index] ?? defaultCloudStyle).pointShape === pointShape)
     return (
       <div className="preview-style-controls">
         {showPointLimit && (
@@ -153,7 +158,9 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
             <PointLimitControl value={pointLimit} onChange={(limit) => changePointLimit(index, limit)} />
           </div>
         )}
-        <CloudColorPicker value={color} saveHeightLimits={false} onChange={(color) => changeCloudColor(indices, color)} />
+        <CloudColorPicker value={color} saveHeightLimits={false} onChange={(color) => changeCloudColor(indices, color)}
+          pointShape={sameShape ? pointShape : null}
+          onPointShapeChange={(pointShape) => changeCloudStyles(indices, (style) => ({ ...style, pointShape }))} />
         <PointSizeControl value={pointSize}
           onChange={(pointSize) => changeCloudStyles(indices, (style) => ({ ...style, pointSize }))} />
       </div>
@@ -172,18 +179,33 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
     )
   }
 
+  function adjustmentBounds(mode: Adjustment) {
+    return (mode === 'footer' ? footer.current : panel.current)?.getBoundingClientRect()
+  }
+
+  function adjust(mode: Adjustment, bounds: WindowBounds, dx: number, dy: number) {
+    if (mode === 'footer') {
+      const panelHeight = panel.current?.clientHeight
+      if (!panelHeight) return
+      const percent = 100 * (bounds.height - dy) / panelHeight
+      setFooterPercent(Math.min(70, Math.max(0, percent)))
+    } else {
+      const adjustWindow = mode === 'move' ? move : resize
+      adjustWindow(bounds, dx, dy)
+    }
+  }
+
   function startDrag(event: PointerEvent<HTMLElement>, mode: Adjustment) {
-    const bounds = panel.current?.getBoundingClientRect()
+    const bounds = adjustmentBounds(mode)
     if (!bounds || event.button !== 0 || drag.current) return
     drag.current = { mode, id: event.pointerId, x: event.clientX, y: event.clientY, bounds }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
-  function dragWindow(event: PointerEvent<HTMLElement>) {
+  function dragPreview(event: PointerEvent<HTMLElement>) {
     const start = drag.current
     if (start?.id !== event.pointerId) return
-    const adjust = start.mode === 'move' ? move : resize
-    adjust(start.bounds, event.clientX - start.x, event.clientY - start.y)
+    adjust(start.mode, start.bounds, event.clientX - start.x, event.clientY - start.y)
   }
 
   function finishDrag(event: PointerEvent<HTMLElement>) {
@@ -193,17 +215,16 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
   function adjustWithKey(event: KeyboardEvent<HTMLButtonElement>, mode: Adjustment) {
     const dx = event.key === 'ArrowLeft' ? -24 : event.key === 'ArrowRight' ? 24 : 0
     const dy = event.key === 'ArrowUp' ? -24 : event.key === 'ArrowDown' ? 24 : 0
-    const bounds = panel.current?.getBoundingClientRect()
-    if (!bounds || (!dx && !dy)) return
+    const bounds = adjustmentBounds(mode)
+    if (!bounds || (!dy && (!dx || mode === 'footer'))) return
     event.preventDefault()
-    const adjust = mode === 'move' ? move : resize
-    adjust(bounds, dx, dy)
+    adjust(mode, bounds, dx, dy)
   }
 
   return (
     <section ref={panel} className="panel map-card map-overlay file-preview" style={style}
       data-docked="false" data-file-preview-id={id} aria-label={`本地文件预览 ${title}`}
-      onPointerDownCapture={raise} onFocusCapture={raise} onPointerMove={dragWindow}
+      onPointerDownCapture={raise} onFocusCapture={raise} onPointerMove={dragPreview}
       onPointerUp={finishDrag} onPointerCancel={finishDrag} onLostPointerCapture={finishDrag}>
       <header className="file-preview-header" onPointerDown={(event) => {
         if (!(event.target as HTMLElement).closest('button, label')) startDrag(event, 'move')
@@ -231,9 +252,14 @@ function FilePreviewPanel({ id, files, initialOverlay, dragOver, onClose }: Prev
           <div role="status">{loading ? '正在读取文件…' : '没有可预览的数据'}</div>
         </div>
       )}
-      <footer className="file-preview-footer" onPointerDown={(event) => {
-        if (!(event.target as HTMLElement).closest('button, input, label, select, summary, dialog')) startDrag(event, 'move')
-      }}>
+      <footer ref={footer} className="file-preview-footer"
+        style={footerPercent === undefined ? undefined : { height: `${footerPercent}%`, maxHeight: 'none' }}
+        onPointerDown={(event) => {
+          if (!(event.target as HTMLElement).closest('button, input, label, select, summary, dialog')) startDrag(event, 'move')
+        }}>
+        <button type="button" className="file-preview-divider" aria-label="调整文件列表高度"
+          title="上下拖动，或用上下方向键调整文件列表高度"
+          onPointerDown={(event) => startDrag(event, 'footer')} onKeyDown={(event) => adjustWithKey(event, 'footer')} />
         <div className="file-preview-details">
           {(cloudIndices.length > 1 || pathIndices.length > 1) && (
             <details className="preview-bulk-style">

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from 'react'
 import { CloudColorPicker, initialCloudColor, type CloudColor } from './CloudColorPicker'
-import { CloudViewport, type CloudLayer, type CloudViewportHandle, type PathLayer } from './CloudViewport'
+import { CloudViewport, type CloudLayer, type CloudViewportHandle, type PathLayer, type PointShape } from './CloudViewport'
 import type { MapSource } from './cloudWorker'
 import { downloadFile } from './downloadFile'
 import { defaultPointLimit } from './pointCloud'
@@ -18,13 +18,15 @@ export type TopicRow = {
   cloudTopic: string
   pathTopic: string
   pointSize: number
+  pointShape: PointShape
   color: CloudColor
   pathStyle: TrajectoryStyle
   pathVisible: boolean
 }
 
 export function makeTopicRow(id: number): TopicRow {
-  return { id, cloudTopic: '', pathTopic: '', pointSize: 1, color: initialCloudColor(), pathStyle: defaultTrajectoryStyle, pathVisible: true }
+  return { id, cloudTopic: '', pathTopic: '', pointSize: 1, pointShape: 'square', color: initialCloudColor(),
+    pathStyle: defaultTrajectoryStyle, pathVisible: true }
 }
 
 export const topicFields = { cloud: 'cloudTopic', path: 'pathTopic' } as const
@@ -122,7 +124,7 @@ export function MapPanel({
           visiblePoints = Math.min(remaining, cloud.positions.length / 3)
           remaining -= visiblePoints
           if (visiblePoints) cloudLayers.push({
-            topic, cloud, visiblePoints, pointSize: row.pointSize,
+            topic, cloud, visiblePoints, pointSize: row.pointSize, pointShape: row.pointShape,
             solidColor: row.color.mode === 'solid' ? row.color.solid : null,
           })
         }
@@ -411,7 +413,8 @@ export function MapPanel({
               <TopicDetails key={`${id}-${kind}`} topic={topic}
                 controls={kind === 'cloud' ? (
                   <>
-                    <CloudColorPicker value={row.color} onChange={(color) => changeRow(id, { color })} />
+                    <CloudColorPicker value={row.color} onChange={(color) => changeRow(id, { color })}
+                      pointShape={row.pointShape} onPointShapeChange={(pointShape) => changeRow(id, { pointShape })} />
                     <PointSizeControl value={row.pointSize} onChange={(pointSize) => changeRow(id, { pointSize })} />
                     <button className="button quiet" type="button" disabled={!cloud?.storedPoints}
                       onClick={() => stream.exportCloud(topic)}>保存原始点云</button>

@@ -8,10 +8,13 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import type { RenderCloud } from './cloudRenderData'
 import type { Trajectory, TrajectoryStyle } from './trajectory'
 
+export type PointShape = 'square' | 'circle'
+
 export type CloudLayer = {
   topic: string
   cloud: RenderCloud
   pointSize: number
+  pointShape: PointShape
   solidColor: string | null
   visiblePoints: number
 }
@@ -36,7 +39,7 @@ type ViewportProps = {
 }
 
 type Points = THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>
-type CloudObject = { points: Points; data: RenderCloud }
+type CloudObject = { points: Points; data: RenderCloud; pointShape: PointShape }
 type PoseMarker = THREE.Mesh<THREE.BufferGeometry, THREE.MeshLambertMaterial>
 type PathObject = { line: Line2; endpoint: Points; marker: PoseMarker; data: Trajectory | null }
 
@@ -57,6 +60,14 @@ type ViewState = {
 const vertical = new THREE.Vector3(0, 0, 1)
 const viewDirection = new THREE.Vector3(1.05, -1.5, 0.95).normalize()
 const controlsHintIdleMs = 700
+
+function clipPointCorners(shader: THREE.WebGLProgramParametersWithUniforms) {
+  shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+    #include <clipping_planes_fragment>
+    vec2 pointOffset = gl_PointCoord - vec2(0.5);
+    if (dot(pointOffset, pointOffset) > 0.25) discard;
+  `)
+}
 
 export function CloudViewport({
   ref, clouds, paths, bev, gridVisible, floatingPosition, waitingText, children,
@@ -342,12 +353,12 @@ export function CloudViewport({
       }
 
       bounds.makeEmpty()
-      for (const { topic, cloud, pointSize, solidColor, visiblePoints } of cloudLayers) {
+      for (const { topic, cloud, pointSize, pointShape, solidColor, visiblePoints } of cloudLayers) {
         let object = cloudObjects.get(topic)
         if (!object) {
           const points = new THREE.Points(new THREE.BufferGeometry(),
             new THREE.PointsMaterial({ sizeAttenuation: false, vertexColors: true }))
-          object = { points, data: cloud }
+          object = { points, data: cloud, pointShape: 'square' }
           cloudObjects.set(topic, object)
           world.add(points)
           topicsChanged = true
@@ -372,6 +383,11 @@ export function CloudViewport({
         points.visible = visiblePoints > 0
         const material = points.material
         material.size = pointSize
+        if (object.pointShape !== pointShape) {
+          material.onBeforeCompile = pointShape === 'circle' ? clipPointCorners : THREE.Material.prototype.onBeforeCompile
+          material.needsUpdate = true
+          object.pointShape = pointShape
+        }
         if (material.vertexColors !== (solidColor === null)) {
           material.vertexColors = solidColor === null
           material.needsUpdate = true
