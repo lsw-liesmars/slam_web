@@ -250,11 +250,12 @@ input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); margi
 .cloud-color-section { margin-top: 12px; }
 .cloud-color-section + .cloud-color-section { border-top: 1px solid var(--line); padding-top: 12px; }
 .cloud-color-mode { display: flex; align-items: center; gap: 6px; width: fit-content; margin-bottom: 8px; font-size: 13px; cursor: pointer; }
-.color-palette { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+.color-palette { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 3px 5px; }
 .swatch {
   position: relative; min-width: 0; height: clamp(24px, 6vw, 30px);
   padding: 0; border: 1px solid #ffffff24; border-radius: 4px;
 }
+.swatch:nth-child(-n + 10) { margin-bottom: 6px; }
 .swatch:hover { border-color: #fff; }
 .swatch[aria-pressed="true"] { outline: 2px solid white; outline-offset: -3px; }
 .swatch[aria-pressed="true"]::after {

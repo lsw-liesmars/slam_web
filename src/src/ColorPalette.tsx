@@ -1,9 +1,10 @@
 const swatches = [
-  ['#a7d5ff', '#9be8ba', '#ffed98', '#ffcf9d', '#ffaaa7', '#ecc1fc', '#fffdf5', '#bcc5d1'],
-  ['#6bb5fa', '#63d99d', '#ffe05b', '#ffac65', '#fa777f', '#d58fea', '#e4e0d5', '#8793a5'],
-  ['#2a89ea', '#23bf84', '#efc337', '#fc8639', '#ee485e', '#b45ed5', '#bfb8a8', '#5c6677'],
-  ['#245ab0', '#339869', '#c99b20', '#c95224', '#b72f55', '#8645ab', '#877d70', '#394355'],
-  ['#203a79', '#1e694c', '#856510', '#8d381e', '#7a2144', '#553279', '#544941', '#1a202d'],
+  ['#ffffff', '#000000', '#e7e6e6', '#44546a', '#4874cb', '#ee822f', '#f2ba02', '#75bd42', '#30c0b4', '#e54c5e'],
+  ['#f2f2f2', '#808080', '#d0cece', '#d6dce5', '#dae3f5', '#fce6d5', '#fff2ca', '#e3f2d9', '#d4f4f2', '#fadbdf'],
+  ['#d9d9d9', '#595959', '#afabab', '#adb9ca', '#b6c7ea', '#f8cdac', '#fee695', '#c8e5b3', '#a9e9e4', '#f5b7bf'],
+  ['#bfbfbf', '#404040', '#767171', '#8497b0', '#91ace0', '#f5b482', '#fed961', '#acd78e', '#7ddfd7', '#ef949e'],
+  ['#a6a6a6', '#262626', '#3b3838', '#333f50', '#2e54a1', '#c65f10', '#b68c02', '#588e32', '#249087', '#c81d31'],
+  ['#808080', '#0d0d0d', '#181717', '#222a35', '#1e386b', '#843f0b', '#795d01', '#3b5f21', '#18605a', '#851321'],
 ].flat()
 export const isHex = (value: string) => /^#[0-9a-f]{6}$/i.test(value)
 
@@ -13,8 +14,8 @@ export function ColorPalette({ value, fallback, onChange }: {
   return (
     <>
       <div className="color-palette" role="group" aria-label="预设颜色">
-        {swatches.map((color) => (
-          <button className="swatch" key={color} type="button" aria-label={color} title={color}
+        {swatches.map((color, index) => (
+          <button className="swatch" key={index} type="button" aria-label={color} title={color}
             style={{ backgroundColor: color }} aria-pressed={value.toLowerCase() === color}
             onClick={() => onChange(color)} />
         ))}
