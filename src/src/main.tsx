@@ -18,6 +18,7 @@ const statuses = {
 
 const defaultTopicKey = 'mrdr-default-topic'
 const defaultFrameKey = 'mrdr-default-frame'
+const defaultFrameOptions = ['camera_init', 'world']
 
 function readDefaultTopic() {
   try {
@@ -36,7 +37,7 @@ function readDefaultFrame() {
   } catch {
     // The default frame also works when browser storage is unavailable.
   }
-  return 'camera_init'
+  return defaultFrameOptions[0]
 }
 
 function placeDefaultTopic(rows: TopicRow[], topic: string, kind: TopicKind) {
@@ -64,7 +65,8 @@ function RosDashboard({ rail, workspace, ref }: {
   const [defaultTopic, setDefaultTopic] = useState(readDefaultTopic)
   const [defaultDraft, setDefaultDraft] = useState(defaultTopic)
   const [defaultFrame, setDefaultFrame] = useState(readDefaultFrame)
-  const [frameDraft, setFrameDraft] = useState(defaultFrame)
+  const [frameChoice, setFrameChoice] = useState(() => defaultFrameOptions.includes(defaultFrame) ? defaultFrame : '')
+  const [frameDraft, setFrameDraft] = useState(frameChoice ? '' : defaultFrame)
   const [defaultStatus, setDefaultStatus] = useState('')
   const [maps, setMaps] = useState<MapLayout[]>(() => [
     { id: 0, rows: placeDefaultTopic([makeTopicRow(0)], defaultTopic, guessTopicKind(defaultTopic)) },
@@ -146,7 +148,7 @@ function RosDashboard({ rail, workspace, ref }: {
   function applyDefault(event: React.FormEvent) {
     event.preventDefault()
     const topic = defaultDraft.trim()
-    const frame = frameDraft.trim().replace(/^\/+/, '')
+    const frame = (frameChoice || frameDraft).trim().replace(/^\/+/, '')
     if (!frame) {
       setDefaultStatus('请输入默认坐标系')
       return
@@ -154,7 +156,7 @@ function RosDashboard({ rail, workspace, ref }: {
     if (!topic) return
     setDefaultTopic(topic)
     setDefaultFrame(frame)
-    setFrameDraft(frame)
+    if (!frameChoice) setFrameDraft(frame)
     addTopic(topic)
     const kind = kinds[topic] ?? guessTopicKind(topic)
     if (!maps.length) {
@@ -205,9 +207,16 @@ function RosDashboard({ rail, workspace, ref }: {
                 value={defaultDraft} title={defaultDraft} autoComplete="off" spellCheck={false}
                 onChange={(event) => { setDefaultDraft(event.currentTarget.value); setDefaultStatus('') }} />
               <label htmlFor="default-frame">默认坐标系</label>
-              <input id="default-frame" className="compact-control" type="text" required
-                value={frameDraft} title={frameDraft} autoComplete="off" spellCheck={false}
-                onChange={(event) => { setFrameDraft(event.currentTarget.value); setDefaultStatus('') }} />
+              <select id="default-frame" className="compact-control" value={frameChoice}
+                onChange={(event) => { setFrameChoice(event.currentTarget.value); setDefaultStatus('') }}>
+                {defaultFrameOptions.map((frame) => <option key={frame} value={frame}>{frame}</option>)}
+                <option value="">手动输入…</option>
+              </select>
+              {!frameChoice && (
+                <input className="compact-control" type="text" required aria-label="自定义默认坐标系"
+                  placeholder="输入坐标系名称" value={frameDraft} title={frameDraft} autoComplete="off" spellCheck={false}
+                  onChange={(event) => { setFrameDraft(event.currentTarget.value); setDefaultStatus('') }} />
+              )}
               <button className="button quiet" type="submit">应用</button>
               {defaultStatus && <p className="default-status" role="status">{defaultStatus}</p>}
             </form>
