@@ -18,7 +18,15 @@ npm --prefix src ci
 
 ### ROS 实时监控
 
-保持 `./run.sh` 运行，需要接收 ROS 消息时，在另一个终端运行以下命令。
+在同一个终端启动网页和 ROS 实时监控。
+
+```bash
+./run-all.sh
+```
+
+容器名不同时，用 `./run-all.sh <容器名>`。按 Ctrl+C 同时停止网页和本次启动的 rosbridge。
+
+如果已经运行了 `./run.sh`，可以在另一个终端单独启动 ROS 实时监控。
 
 ```bash
 ./run-ros.sh
